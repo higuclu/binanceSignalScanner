@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+
+# IDE
+.idea/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local environment
+.env
+.env.*
+
+# Logs
+*.log
+
+# Java
+hs_err_pid*
+replay_pid*
+
+# Project-local tool state
+.claude/
