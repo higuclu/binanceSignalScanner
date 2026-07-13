@@ -18,13 +18,31 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.HashMap;
+import java.util.Map;
 
 public final class PaperTradeStore {
   private final ConcurrentMap<String, PaperTrade> trades = new ConcurrentHashMap<>();
+  private final Path statePath;
+
+  public PaperTradeStore() {
+    this(Path.of("paper-trades-state.bin"));
+  }
+
+  public PaperTradeStore(Path statePath) {
+    this.statePath = statePath == null ? Path.of("paper-trades-state.bin") : statePath;
+    loadState();
+  }
 
   public void saveTrade(PaperTrade trade) {
     if (trade != null) {
       trades.put(trade.id, trade);
+      persistState();
     }
   }
 
@@ -67,6 +85,7 @@ public final class PaperTradeStore {
         trade.status = PaperTrade.Status.CLOSED;
       }
       trades.put(trade.id, trade);
+      persistState();
     }
   }
 
@@ -75,10 +94,47 @@ public final class PaperTradeStore {
       trade.status = PaperTrade.Status.CANCELLED;
       trade.closeReason = reason == null ? "" : reason;
       trades.put(trade.id, trade);
+      persistState();
     }
   }
 
   public Collection<PaperTrade> listAllTrades() {
-    return trades.values();
+    return List.copyOf(trades.values());
+  }
+
+  @SuppressWarnings("unchecked")
+  private synchronized void loadState() {
+    if (!Files.isRegularFile(statePath)) return;
+    try (ObjectInputStream input = new ObjectInputStream(Files.newInputStream(statePath))) {
+      Object value = input.readObject();
+      if (value instanceof Map<?, ?> map) {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+          if (entry.getKey() instanceof String id && entry.getValue() instanceof PaperTrade trade) {
+            trades.put(id, trade);
+          }
+        }
+      }
+    } catch (Exception e) {
+      throw new IllegalStateException("Paper trade state could not be loaded: " + statePath, e);
+    }
+  }
+
+  private synchronized void persistState() {
+    Path absolute = statePath.toAbsolutePath();
+    Path parent = absolute.getParent();
+    Path temp = absolute.resolveSibling(absolute.getFileName() + ".tmp");
+    try {
+      if (parent != null) Files.createDirectories(parent);
+      try (ObjectOutputStream output = new ObjectOutputStream(Files.newOutputStream(temp))) {
+        output.writeObject(new HashMap<>(trades));
+      }
+      try {
+        Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+      } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+        Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING);
+      }
+    } catch (Exception e) {
+      throw new IllegalStateException("Paper trade state could not be persisted: " + statePath, e);
+    }
   }
 }

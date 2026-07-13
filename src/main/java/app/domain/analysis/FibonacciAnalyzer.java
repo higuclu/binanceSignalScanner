@@ -40,7 +40,7 @@ public final class FibonacciAnalyzer {
     public final int swingHighIdx;
     public final int swingLowIdx;
     public final List<FibLevel> levels;
-    public final boolean isUptrend;  // true if swingLow is more recent (retracing from high)
+    public final boolean isUptrend;  // true when the low precedes the high
 
     public FibResult(
         double swingHigh,
@@ -135,8 +135,8 @@ public final class FibonacciAnalyzer {
       }
     }
 
-    // Determine trend direction (which came more recently?)
-    boolean isUptrend = swingLowIdx > swingHighIdx;
+    // Up impulse is low -> high; down impulse is high -> low.
+    boolean isUptrend = swingLowIdx < swingHighIdx;
 
     // Calculate Fibonacci levels
     double range = swingHigh - swingLow;

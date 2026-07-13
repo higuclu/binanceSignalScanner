@@ -12,8 +12,10 @@ import app.application.report.*;
 import app.application.notify.*;
 import app.util.*;
 import java.util.UUID;
+import java.io.Serializable;
 
-public final class PaperTrade {
+public final class PaperTrade implements Serializable {
+  private static final long serialVersionUID = 1L;
   public enum Status {
     PENDING,
     OPEN,

@@ -170,6 +170,40 @@ Sadece scalp modu için backtest mevcut:
 ./gradlew run --args="--backtest=scalp --symbol=BTCUSDT --limit=1000"
 ```
 
+Advanced futures backtest (kronolojik portföy, sabit risk ve 60/20/20 zaman segmentleri):
+
+```bash
+./gradlew run --args="--backtest=advanced --market=FUTURES --symbols=BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT --timeframe=15m --limit=17520 --max-bars=96"
+```
+
+Tek çevrim futures paper doğrulaması (gerçek emir göndermez):
+
+```bash
+./gradlew run --args="--paper=true --paper-once=true --paper-market=FUTURES --symbols=BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT --timeframe=15m --max-bars=96"
+```
+
+Sürekli paper izleme için `--paper-once=true` kaldırılır. Paper işlemleri
+`paper-trades-state.bin` içinde atomik olarak saklanır; işlem başı varsayılan
+risk %0,5, toplam açık risk üst sınırı %2'dir. Paper modu gerçek Binance emri
+oluşturmaz.
+
+Çalışma sağlığı `runtime/health.properties`, yapılandırılmış olaylar ise
+`logs/application.log` dosyasına yazılır. Bilgisayar uykuya girerse tarama
+boşluğu kaydedilir; açık işlemler için kaçırılan mumlar uyanışta muhafazakâr
+stop-öncelikli kuralla yeniden değerlendirilir. Kesintisiz forward test için
+uyku kapatılmalı veya uygulama sürekli açık bir sunucuda çalıştırılmalıdır.
+
+Canlıya hazırlık raporu:
+
+```bash
+./gradlew run --args="--report=paper"
+```
+
+Raporun `LIVE READINESS=PASS` vermesi için en az 100 kapanmış işlem, 28 gün
+forward test, pozitif net sonuç, en az 1.20 profit factor, tanımlı drawdown
+sınırı ve taze/başarılı heartbeat birlikte gereklidir. Bu kapı kâr garantisi
+değildir; yalnızca yetersiz örneklemle gerçek paraya geçilmesini engeller.
+
 ## 🚨 Uyarılar
 
 - **Manual Trading Aracıdır**: Otomatik emir göndermez

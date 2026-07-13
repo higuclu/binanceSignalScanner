@@ -37,7 +37,8 @@ public final class RulebookScoring {
       AdvancedAnalysisEngine.EMAStructure ema,
       AdvancedAnalysisEngine.TimeframeAnalysis tf1d,
       AdvancedAnalysisEngine.TimeframeAnalysis tf4h,
-      AdvancedAnalysisEngine.TimeframeAnalysis tf1h
+      AdvancedAnalysisEngine.TimeframeAnalysis tf1h,
+      Direction intendedDirection
   ) {
     // 1D and 4H fully aligned strong trend: 25
     // 4H strong, 1D neutral: 18
@@ -52,36 +53,25 @@ public final class RulebookScoring {
     boolean tf1hBullish = tf1h != null && tf1h.direction.isLong();
     boolean tf1hBearish = tf1h != null && tf1h.direction.isShort();
 
-    // Strong bullish alignment
-    if (ema.strongBullish && tf1dBullish && tf4hBullish && tf1hBullish) {
+    if (intendedDirection == null || intendedDirection.isNeutral()) return 0.0;
+    boolean wantLong = intendedDirection.isLong();
+    boolean emaStrongAligned = wantLong ? ema.strongBullish : ema.strongBearish;
+    boolean emaModerateAligned = wantLong ? ema.ema20 > ema.ema50 : ema.ema20 < ema.ema50;
+    boolean dAligned = wantLong ? tf1dBullish : tf1dBearish;
+    boolean h4Aligned = wantLong ? tf4hBullish : tf4hBearish;
+    boolean h1Aligned = wantLong ? tf1hBullish : tf1hBearish;
+    boolean dOpposite = wantLong ? tf1dBearish : tf1dBullish;
+
+    if (emaStrongAligned && dAligned && h4Aligned && h1Aligned) {
       return 25.0;
     }
-    // Strong bearish alignment
-    if (ema.strongBearish && tf1dBearish && tf4hBearish && tf1hBearish) {
-      return 25.0;
-    }
-
-    // 4H strong, 1D neutral
-    if (ema.strongBullish && tf4hBullish && !tf1dBearish) {
+    if (emaStrongAligned && h4Aligned && !dOpposite) {
       return 18.0;
     }
-    if (ema.strongBearish && tf4hBearish && !tf1dBullish) {
-      return 18.0;
-    }
-
-    // 4H moderate, 1H supportive
-    if ((ema.ema20 > ema.ema50) && tf4hBullish && tf1hBullish) {
+    if (emaModerateAligned && h4Aligned && h1Aligned) {
       return 14.0;
     }
-    if ((ema.ema20 < ema.ema50) && tf4hBearish && tf1hBearish) {
-      return 14.0;
-    }
-
-    // Mixed signals
-    if (tf4hBullish || tf1hBullish || ema.ema20 > ema.ema50) {
-      return 6.0;
-    }
-    if (tf4hBearish || tf1hBearish || ema.ema20 < ema.ema50) {
+    if (h4Aligned || h1Aligned || emaModerateAligned) {
       return 6.0;
     }
 
@@ -93,7 +83,8 @@ public final class RulebookScoring {
    */
   public static double calculateMomentumScore(
       AdvancedAnalysisEngine.RSIAnalysis rsi,
-      AdvancedAnalysisEngine.MACDAnalysis macd
+      AdvancedAnalysisEngine.MACDAnalysis macd,
+      Direction intendedDirection
   ) {
     // RSI + MACD + price structure full alignment: 20
     // 2/3 alignment: 14
@@ -117,17 +108,12 @@ public final class RulebookScoring {
       bearishCount++;
     }
 
-    // Full alignment (both bullish or both bearish)
-    if (bullishCount == 2) return 20.0;
-    if (bearishCount == 2) return 20.0;
-
-    // Partial alignment
-    if (bullishCount == 1 && bearishCount == 0) return 14.0;
-    if (bearishCount == 1 && bullishCount == 0) return 14.0;
-
-    // Single confirmation
-    if (bullishCount == 1) return 7.0;
-    if (bearishCount == 1) return 7.0;
+    if (intendedDirection == null || intendedDirection.isNeutral()) return 0.0;
+    int aligned = intendedDirection.isLong() ? bullishCount : bearishCount;
+    int opposite = intendedDirection.isLong() ? bearishCount : bullishCount;
+    if (opposite > 0) return 0.0;
+    if (aligned == 2) return 20.0;
+    if (aligned == 1) return 7.0;
 
     return 0.0;
   }
@@ -135,12 +121,18 @@ public final class RulebookScoring {
   /**
    * Calculate volume score (0-15) based on rulebook sec. 9.3
    */
-  public static double calculateVolumeScore(AdvancedAnalysisEngine.VolumeAnalysis volume) {
+  public static double calculateVolumeScore(
+      AdvancedAnalysisEngine.VolumeAnalysis volume,
+      boolean directionalBreakout
+  ) {
     // RVOL ≥ 1.8 breakout/breakdown: 15
     // RVOL 1.3-1.8: 10
     // Average volume: 5
     // Low volume: 0
 
+    if (!directionalBreakout) {
+      return volume.volumeRatio >= 1.0 ? 5.0 : 0.0;
+    }
     if (volume.volumeRatio >= 1.8) {
       return 15.0;
     } else if (volume.volumeRatio >= 1.3) {
@@ -256,18 +248,15 @@ public final class RulebookScoring {
   /**
    * Calculate formation score (0-10) based on rulebook sec. 9.6
    */
-  public static double calculateFormationScore(PatternDetector.PatternResult patterns) {
+  public static double calculateFormationScore(PatternDetector.PatternResult patterns, Direction intendedDirection) {
     // Large structure + high volume breakout: 10
     // Strong candle pattern + level: 7
     // Weak pattern: 3
     // None: 0
 
-    PatternDetector.Pattern strongest = null;
-    if (patterns.hasBullishPattern()) {
-      strongest = patterns.getStrongestBullish();
-    } else if (patterns.hasBearishPattern()) {
-      strongest = patterns.getStrongestBearish();
-    }
+    if (patterns == null || intendedDirection == null || intendedDirection.isNeutral()) return 0.0;
+    PatternDetector.Pattern strongest = intendedDirection.isLong()
+        ? patterns.getStrongestBullish() : patterns.getStrongestBearish();
 
     if (strongest == null) {
       return 0.0;
@@ -307,7 +296,9 @@ public final class RulebookScoring {
       return 0.0;
     }
 
-    boolean hasFib = fib != null && fib.isInGoldenZone(currentPrice);
+    boolean fibDirectionAligned = fib != null &&
+        (intendedDirection.isLong() ? fib.isUptrend : !fib.isUptrend);
+    boolean hasFib = fibDirectionAligned && fib.isInGoldenZone(currentPrice);
     boolean hasSR = false;
     boolean hasEMA = false;
 
@@ -363,14 +354,15 @@ public final class RulebookScoring {
         analysis.emaStructure,
         analysis.timeframes.get("1d"),
         analysis.timeframes.get("4h"),
-        analysis.timeframes.get("1h")
+        analysis.timeframes.get("1h"),
+        intendedDirection
     );
 
     // 2. Momentum (0-20)
-    score += calculateMomentumScore(analysis.rsiAnalysis, analysis.macdAnalysis);
+    score += calculateMomentumScore(analysis.rsiAnalysis, analysis.macdAnalysis, intendedDirection);
 
     // 3. Volume (0-15)
-    score += calculateVolumeScore(analysis.volumeAnalysis);
+    score += calculateVolumeScore(analysis.volumeAnalysis, priceBreakingOut);
 
     // 4. Market Context (0-15)
     score += calculateContextScore(
@@ -383,7 +375,7 @@ public final class RulebookScoring {
     score += calculateFuturesRiskScore(analysis.futuresData, intendedDirection, priceBreakingOut);
 
     // 6. Formation (0-10)
-    score += calculateFormationScore(analysis.patterns);
+    score += calculateFormationScore(analysis.patterns, intendedDirection);
 
     // 7. Confluence (0-15)
     score += calculateConfluenceScore(

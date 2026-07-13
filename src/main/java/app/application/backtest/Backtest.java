@@ -52,11 +52,31 @@ public final class Backtest {
           try {
             s = strat.build(sym, window);
           } catch (Exception e) {
+            Log.error("ERROR",
+                "component", "Backtest",
+                "mode", "SCALP",
+                "operation", "buildSignal",
+                "symbol", sym,
+                "index", t,
+                "exception", e.getClass().getSimpleName(),
+                "message", e.getMessage());
             continue;
           }
           if (s == null) continue;
 
           totalSignals++;
+          Log.info("SIGNAL_GENERATED",
+              "mode", "SCALP",
+              "symbol", s.symbol,
+              "market", s.market,
+              "side", s.side,
+              "entry", s.entry,
+              "stop", s.stop,
+              "tp1", s.takeProfit,
+              "tp2", s.takeProfit,
+              "signalIndex", t,
+              "score", s.score,
+              "reason", s.reason);
 
           int entryIndex = -1;
           int entryDeadline = Math.min(n - 1, t + 1 + Config.SCALP_BACKTEST_MAX_BARS_AFTER_SIGNAL);
@@ -70,9 +90,33 @@ public final class Backtest {
           }
           if (entryIndex < 0) {
             timeouts++;
+            Log.info("BACKTEST_TRADE_CLOSED",
+                "mode", "SCALP",
+                "symbol", s.symbol,
+                "market", s.market,
+                "side", s.side,
+                "entry", s.entry,
+                "stop", s.stop,
+                "tp1", s.takeProfit,
+                "tp2", s.takeProfit,
+                "pnl", 0.0,
+                "rr", 0.0,
+                "barsOpen", 0,
+                "reason", "ENTRY_TIMEOUT");
             continue;
           }
           totalTriggered++;
+          Log.info("BACKTEST_TRADE_EXECUTED",
+              "mode", "SCALP",
+              "symbol", s.symbol,
+              "market", s.market,
+              "side", s.side,
+              "entry", s.entry,
+              "stop", s.stop,
+              "tp1", s.takeProfit,
+              "tp2", s.takeProfit,
+              "entryIndex", entryIndex,
+              "signalIndex", t);
 
           int exitDeadline = Math.min(n - 1, entryIndex + Config.SCALP_BACKTEST_MAX_BARS_AFTER_SIGNAL);
           boolean resolved = false;
@@ -85,23 +129,77 @@ public final class Backtest {
               ambiguous++;
               losses++;
               grossLossPct += lossPct(s);
+              Log.info("BACKTEST_TRADE_CLOSED",
+                  "mode", "SCALP",
+                  "symbol", s.symbol,
+                  "market", s.market,
+                  "side", s.side,
+                  "entry", s.entry,
+                  "stop", s.stop,
+                  "tp1", s.takeProfit,
+                  "tp2", s.takeProfit,
+                  "pnl", -lossPct(s),
+                  "rr", -1.0,
+                  "barsOpen", i - entryIndex + 1,
+                  "reason", "AMBIGUOUS_STOP_PRIORITY");
               resolved = true;
               break;
             }
             if (tpHit) {
               wins++;
               grossWinPct += winPct(s);
+              Log.info("BACKTEST_TRADE_CLOSED",
+                  "mode", "SCALP",
+                  "symbol", s.symbol,
+                  "market", s.market,
+                  "side", s.side,
+                  "entry", s.entry,
+                  "stop", s.stop,
+                  "tp1", s.takeProfit,
+                  "tp2", s.takeProfit,
+                  "pnl", winPct(s),
+                  "rr", scalpRiskMultiple(s.entry, s.stop, s.takeProfit),
+                  "barsOpen", i - entryIndex + 1,
+                  "reason", "TAKE_PROFIT");
               resolved = true;
               break;
             }
             if (slHit) {
               losses++;
               grossLossPct += lossPct(s);
+              Log.info("BACKTEST_TRADE_CLOSED",
+                  "mode", "SCALP",
+                  "symbol", s.symbol,
+                  "market", s.market,
+                  "side", s.side,
+                  "entry", s.entry,
+                  "stop", s.stop,
+                  "tp1", s.takeProfit,
+                  "tp2", s.takeProfit,
+                  "pnl", -lossPct(s),
+                  "rr", -1.0,
+                  "barsOpen", i - entryIndex + 1,
+                  "reason", "STOP_LOSS");
               resolved = true;
               break;
             }
           }
-          if (!resolved) timeouts++;
+          if (!resolved) {
+            timeouts++;
+            Log.info("BACKTEST_TRADE_CLOSED",
+                "mode", "SCALP",
+                "symbol", s.symbol,
+                "market", s.market,
+                "side", s.side,
+                "entry", s.entry,
+                "stop", s.stop,
+                "tp1", s.takeProfit,
+                "tp2", s.takeProfit,
+                "pnl", 0.0,
+                "rr", 0.0,
+                "barsOpen", exitDeadline - entryIndex + 1,
+                "reason", "EXIT_TIMEOUT");
+          }
         }
       }
 
@@ -161,6 +259,15 @@ public final class Backtest {
           try {
             analysis = engine.analyze(timeframe);
           } catch (Exception e) {
+            Log.error("ERROR",
+                "component", "Backtest",
+                "mode", "ADVANCED",
+                "operation", "analyze",
+                "symbol", symbol,
+                "timeframe", timeframe,
+                "index", i,
+                "exception", e.getClass().getSimpleName(),
+                "message", e.getMessage());
             continue;
           }
 
@@ -184,6 +291,18 @@ public final class Backtest {
 
           report.totalSignals++;
           report.signalTypeSignalBreakdown.merge(analysis.signalType, 1, Integer::sum);
+          Log.info("SIGNAL_GENERATED",
+              "mode", "ADVANCED",
+              "symbol", symbol,
+              "market", market,
+              "signalType", analysis.signalType,
+              "entry", analysis.entry,
+              "stop", analysis.stopLoss,
+              "tp1", analysis.tp1,
+              "tp2", analysis.tp2,
+              "score", analysis.totalScore,
+              "reason", analysis.reasoning,
+              "signalIndex", i);
 
           BacktestTrade trade = simulateTrade(
               symbol,
@@ -193,10 +312,47 @@ public final class Backtest {
               timeframe,
               maxBarsInTrade
           );
+          applyFundingCashFlows(trade, data.fundingRates);
+          if (trade.entryBarIndex >= 0) {
+            Log.info("BACKTEST_TRADE_EXECUTED",
+                "mode", "ADVANCED",
+                "symbol", trade.symbol,
+                "tradeId", trade.signalTime + "-" + trade.entryBarIndex,
+                "signalType", trade.signalType,
+                "entry", trade.entryPrice,
+                "stop", trade.stopLoss,
+                "tp1", trade.tp1,
+                "tp2", trade.tp2,
+                "entryBarIndex", trade.entryBarIndex,
+                "signalTime", trade.signalTime,
+                "entryTime", trade.entryTime);
+          } else {
+            report.recordUntriggeredSignal();
+            continue;
+          }
+          Log.info("BACKTEST_TRADE_CLOSED",
+              "mode", "ADVANCED",
+              "symbol", trade.symbol,
+              "tradeId", trade.signalTime + "-" + trade.entryBarIndex,
+              "signalType", trade.signalType,
+              "entry", trade.entryPrice,
+              "stop", trade.stopLoss,
+              "tp1", trade.tp1,
+              "tp2", trade.tp2,
+              "pnl", trade.pnl,
+              "rr", trade.rr,
+              "barsOpen", trade.durationBars,
+              "reason", trade.outcome,
+              "exitPrice", trade.exitPrice,
+              "tp3Touched", trade.tp3Touched);
           report.recordTrade(trade);
+          // One active position per symbol. Resume evaluation only after the
+          // current trade has closed; this prevents overlapping duplicate trades.
+          i = Math.max(i, trade.entryBarIndex + Math.max(trade.durationBars, 1) - 1);
         }
       }
 
+      report.finalizePortfolio();
       report.print();
     } finally {
       Config.BACKTEST_MODE = false;
@@ -242,6 +398,9 @@ public final class Backtest {
     }
     if (normalized.contains("score")) {
       return "SCORE_TOO_LOW";
+    }
+    if (normalized.contains("aligned criteria")) {
+      return "INSUFFICIENT_ALIGNED_CRITERIA";
     }
     if (normalized.contains("risk") || normalized.contains("rr")) {
       return "RR_TOO_LOW";
@@ -309,8 +468,8 @@ public final class Backtest {
     int lastIndex = candles.size() - 1;
     int entryIndex = -1;
     double initialStopLoss = trade.stopLoss;
-    double tp1R = riskMultiple(trade.entryPrice, initialStopLoss, trade.tp1);
-    double tp2R = riskMultiple(trade.entryPrice, initialStopLoss, trade.tp2);
+    double tp1R = riskMultiple(trade.entryPrice, initialStopLoss, trade.tp1, trade.direction);
+    double tp2R = riskMultiple(trade.entryPrice, initialStopLoss, trade.tp2, trade.direction);
     int momentumWindowBars = 8;
 
     for (int i = signalIndex + 1; i <= Math.min(lastIndex, signalIndex + maxBarsInTrade); i++) {
@@ -387,7 +546,7 @@ public final class Backtest {
           trade.realizedPnl = 0.0;
           trade.remainingPnl = pnlPct(trade.entryPrice, candle.close, trade.direction);
           trade.pnl = trade.remainingPnl - transactionCostPct();
-          trade.rr = riskMultiple(trade.entryPrice, initialStopLoss, candle.close);
+          trade.rr = riskMultiple(trade.entryPrice, initialStopLoss, candle.close, trade.direction);
           return trade;
         }
 
@@ -396,6 +555,20 @@ public final class Backtest {
 
       if (tp1Hit) {
         trade.tp1Touched = true;
+      }
+      // With OHLC data the intrabar path is unknown. If both the break-even
+      // stop and a target are inside the same candle, use the conservative
+      // stop-first assumption instead of crediting TP2.
+      if (stopHit) {
+        trade.breakEvenExit = true;
+        trade.outcome = TradeOutcome.BREAKEVEN;
+        trade.exitTime = candle.openTime;
+        trade.exitPrice = trade.entryPrice;
+        trade.durationBars = i - entryIndex + 1;
+        trade.remainingPnl = 0.0;
+        trade.pnl = trade.realizedPnl - transactionCostPct();
+        trade.rr = tp1R * 0.5;
+        return trade;
       }
       if (tp2Hit) {
         trade.tp2Touched = true;
@@ -414,17 +587,6 @@ public final class Backtest {
       if (tp3Hit) {
         trade.tp3Touched = true;
       }
-      if (stopHit) {
-        trade.breakEvenExit = true;
-        trade.outcome = TradeOutcome.BREAKEVEN;
-        trade.exitTime = candle.openTime;
-        trade.exitPrice = trade.entryPrice;
-        trade.durationBars = i - entryIndex + 1;
-        trade.remainingPnl = 0.0;
-        trade.pnl = trade.realizedPnl - transactionCostPct();
-        trade.rr = tp1R * 0.5;
-        return trade;
-      }
     }
 
     if (entryIndex + maxBarsInTrade <= lastIndex) {
@@ -436,8 +598,8 @@ public final class Backtest {
       trade.remainingPnl = pnlPct(trade.entryPrice, expiry.close, trade.direction) * (trade.partialTaken ? 0.5 : 1.0);
       trade.pnl = trade.realizedPnl + trade.remainingPnl - transactionCostPct();
       trade.rr = trade.partialTaken
-          ? (tp1R * 0.5) + (riskMultiple(trade.entryPrice, initialStopLoss, expiry.close) * 0.5)
-          : riskMultiple(trade.entryPrice, initialStopLoss, expiry.close);
+          ? (tp1R * 0.5) + (riskMultiple(trade.entryPrice, initialStopLoss, expiry.close, trade.direction) * 0.5)
+          : riskMultiple(trade.entryPrice, initialStopLoss, expiry.close, trade.direction);
       return trade;
     }
 
@@ -449,9 +611,23 @@ public final class Backtest {
     trade.remainingPnl = pnlPct(trade.entryPrice, last.close, trade.direction) * (trade.partialTaken ? 0.5 : 1.0);
     trade.pnl = trade.realizedPnl + trade.remainingPnl - transactionCostPct();
     trade.rr = trade.partialTaken
-        ? (tp1R * 0.5) + (riskMultiple(trade.entryPrice, initialStopLoss, last.close) * 0.5)
-        : riskMultiple(trade.entryPrice, initialStopLoss, last.close);
+        ? (tp1R * 0.5) + (riskMultiple(trade.entryPrice, initialStopLoss, last.close, trade.direction) * 0.5)
+        : riskMultiple(trade.entryPrice, initialStopLoss, last.close, trade.direction);
     return trade;
+  }
+
+  static void applyFundingCashFlows(BacktestTrade trade, NavigableMap<Long, Double> fundingRates) {
+    if (trade == null || fundingRates == null || fundingRates.isEmpty() ||
+        trade.entryTime <= 0L || trade.exitTime <= trade.entryTime) {
+      return;
+    }
+    double fundingPnlPct = 0.0;
+    for (double rate : fundingRates.subMap(trade.entryTime, false, trade.exitTime, true).values()) {
+      // Positive funding: longs pay shorts. Negative funding reverses the cash flow.
+      fundingPnlPct += trade.direction.isLong() ? -rate : rate;
+    }
+    trade.fundingPnl = fundingPnlPct;
+    trade.pnl += fundingPnlPct;
   }
 
   private static boolean hasInsufficientMomentum(
@@ -543,10 +719,11 @@ public final class Backtest {
     return Config.BACKTEST_SPREAD_SLIPPAGE_PCT * 2.0;
   }
 
-  private static double riskMultiple(double entry, double stop, double exit) {
+  private static double riskMultiple(double entry, double stop, double exit, Direction direction) {
     double risk = Math.abs(entry - stop);
     if (risk <= 0.0) return 0.0;
-    return Math.abs(exit - entry) / risk;
+    double reward = direction != null && direction.isShort() ? entry - exit : exit - entry;
+    return reward / risk;
   }
 
   private static String regimeKey(AdvancedAnalysisEngine.AnalysisResult analysis) {
@@ -568,6 +745,12 @@ public final class Backtest {
         ? (s.entry - s.stop) / s.entry
         : (s.stop - s.entry) / s.entry;
     return gross + cost;
+  }
+
+  private static double scalpRiskMultiple(double entry, double stop, double target) {
+    double risk = Math.abs(entry - stop);
+    if (risk <= 0.0) return 0.0;
+    return Math.abs(target - entry) / risk;
   }
 
   private static long intervalToMillis(String interval) {
@@ -599,6 +782,7 @@ public final class Backtest {
     long entryTime;
     double entryPrice;
     double stopLoss;
+    double initialStopLoss;
     double tp1;
     double tp2;
     double tp3;
@@ -619,6 +803,7 @@ public final class Backtest {
     boolean breakEvenExit;
     double realizedPnl;
     double remainingPnl;
+    double fundingPnl;
     boolean partialTaken;
 
     static BacktestTrade fromAnalysis(String symbol, AdvancedAnalysisEngine.AnalysisResult analysis, long signalTime) {
@@ -630,6 +815,7 @@ public final class Backtest {
       trade.entryTime = 0L;
       trade.entryPrice = analysis.entry;
       trade.stopLoss = analysis.stopLoss;
+      trade.initialStopLoss = analysis.stopLoss;
       trade.tp1 = analysis.tp1;
       trade.tp2 = analysis.tp2;
       trade.tp3 = analysis.tp3;
@@ -650,6 +836,7 @@ public final class Backtest {
       trade.breakEvenExit = false;
       trade.realizedPnl = 0.0;
       trade.remainingPnl = 0.0;
+      trade.fundingPnl = 0.0;
       trade.partialTaken = false;
       return trade;
     }
@@ -663,6 +850,8 @@ public final class Backtest {
     long totalSignals;
     long totalNoTrade;
     long totalExecutedTrades;
+    long untriggeredSignals;
+    long portfolioRiskRejected;
     long wins;
     long losses;
     long breakEvenCount;
@@ -676,6 +865,7 @@ public final class Backtest {
     double peakEquity;
     double equity;
     double maxDrawdown;
+    double maxDrawdownPct;
     long tp1Hit;
     long tp2Hit;
     long tp3Hit;
@@ -688,22 +878,58 @@ public final class Backtest {
     final Map<String, Integer> symbolTrades = new TreeMap<>();
     final Map<String, Integer> regimeCandleBreakdown = new TreeMap<>();
     final Map<String, Integer> regimeExecutedTradeBreakdown = new TreeMap<>();
+    final List<BacktestTrade> candidateTrades = new ArrayList<>();
+    final List<BacktestTrade> acceptedTrades = new ArrayList<>();
 
     BacktestReport(String market, String timeframe, int maxBarsInTrade) {
       this.market = market;
       this.timeframe = timeframe;
       this.maxBarsInTrade = maxBarsInTrade;
       this.peakEquity = 0.0;
-      this.equity = 0.0;
+      this.equity = 1.0;
+      this.peakEquity = 1.0;
       this.maxDrawdown = 0.0;
+      this.maxDrawdownPct = 0.0;
     }
 
     void recordTrade(BacktestTrade trade) {
       if (trade == null) return;
+      candidateTrades.add(trade);
+    }
+
+    void finalizePortfolio() {
+      acceptedTrades.clear();
+      List<BacktestTrade> byEntry = new ArrayList<>(candidateTrades);
+      byEntry.sort(Comparator.comparingLong(t -> t.entryTime));
+      PriorityQueue<BacktestTrade> active = new PriorityQueue<>(Comparator.comparingLong(t -> t.exitTime));
+      int maxConcurrentPositions = Math.max(1,
+          (int) Math.floor(Config.BACKTEST_MAX_OPEN_RISK / Config.BACKTEST_RISK_PER_TRADE));
+
+      for (BacktestTrade trade : byEntry) {
+        while (!active.isEmpty() && active.peek().exitTime <= trade.entryTime) {
+          active.poll();
+        }
+        if (active.size() >= maxConcurrentPositions) {
+          portfolioRiskRejected++;
+          continue;
+        }
+        acceptedTrades.add(trade);
+        active.add(trade);
+      }
+
+      acceptedTrades.sort(Comparator.comparingLong(t -> t.exitTime));
+      for (BacktestTrade trade : acceptedTrades) {
+        aggregateAcceptedTrade(trade);
+      }
+    }
+
+    private void aggregateAcceptedTrade(BacktestTrade trade) {
       totalExecutedTrades++;
       symbolExecutedBreakdown.merge(trade.symbol, 1, Integer::sum);
       signalTypeExecutedBreakdown.merge(trade.signalType, 1, Integer::sum);
-      symbolPnl.merge(trade.symbol, trade.pnl, Double::sum);
+      double netR = netRiskMultiple(trade);
+      double portfolioReturn = netR * Config.BACKTEST_RISK_PER_TRADE;
+      symbolPnl.merge(trade.symbol, portfolioReturn, Double::sum);
       symbolTrades.merge(trade.symbol, 1, Integer::sum);
       regimeExecutedTradeBreakdown.merge(trade.regime, 1, Integer::sum);
       totalTradeDurationBars += trade.durationBars;
@@ -720,14 +946,31 @@ public final class Backtest {
         case OPEN -> openTrades++;
       }
 
-      totalR += trade.rr;
-      netPnlPct += trade.pnl;
-      if (trade.pnl > 0) grossWinsPct += trade.pnl;
-      if (trade.outcome == TradeOutcome.LOSS && trade.pnl < 0) grossLossesPct += Math.abs(trade.pnl);
+      totalR += netR;
+      netPnlPct += portfolioReturn;
+      if (portfolioReturn > 0) grossWinsPct += portfolioReturn;
+      // Profit factor is based on every net losing trade, including costs on
+      // breakeven/expired outcomes, not only trades labelled LOSS.
+      if (portfolioReturn < 0) grossLossesPct += Math.abs(portfolioReturn);
 
-      equity += trade.pnl;
+      equity *= Math.max(0.0, 1.0 + portfolioReturn);
       peakEquity = Math.max(peakEquity, equity);
-      maxDrawdown = Math.max(maxDrawdown, peakEquity - equity);
+      double drawdown = peakEquity - equity;
+      maxDrawdown = Math.max(maxDrawdown, drawdown);
+      if (peakEquity > 0.0) {
+        maxDrawdownPct = Math.max(maxDrawdownPct, drawdown / peakEquity);
+      }
+    }
+
+    private double netRiskMultiple(BacktestTrade trade) {
+      if (trade == null || trade.entryPrice <= 0.0) return 0.0;
+      double riskPct = Math.abs(trade.entryPrice - trade.initialStopLoss) / trade.entryPrice;
+      if (riskPct <= 0.0) return 0.0;
+      return trade.pnl / riskPct;
+    }
+
+    void recordUntriggeredSignal() {
+      untriggeredSignals++;
     }
 
     void print() {
@@ -751,11 +994,13 @@ public final class Backtest {
       System.out.println("Total signals=" + totalSignals);
       System.out.println("Total no-trade=" + totalNoTrade);
       System.out.println("Total executed trades=" + totalExecutedTrades);
+      System.out.println("Untriggered signals=" + untriggeredSignals);
+      System.out.println("Portfolio risk rejected=" + portfolioRiskRejected);
       System.out.println("Wins=" + wins + " | Losses=" + losses + " | Breakeven=" + breakEvenCount + " | Expired=" + expired + " | Open=" + openTrades);
-      System.out.println(String.format(Locale.US, "Win rate=%.2f%% | Average R=%.3f | Net PnL=%.2f%% | Profit factor=%.2f",
-          winRate, avgR, netPnlPct * 100.0, profitFactor));
+      System.out.println(String.format(Locale.US, "Win rate=%.2f%% | Average R=%.3f | Compounded PnL=%.2f%% | Profit factor=%.2f",
+          winRate, avgR, (equity - 1.0) * 100.0, profitFactor));
       System.out.println(String.format(Locale.US, "Max drawdown=%.2f%% | Average trade duration=%.2f bars",
-          maxDrawdown * 100.0, avgDuration));
+          maxDrawdownPct * 100.0, avgDuration));
       System.out.println(String.format(Locale.US, "Breakeven rate=%.2f%%",
           breakEvenRate));
       System.out.println(String.format(Locale.US, "Avg Win=%.2f%% | Avg Loss=%.2f%%",
@@ -763,6 +1008,7 @@ public final class Backtest {
       System.out.println();
       printTpHitRates(tp1Rate, tp2Rate, tp3Rate);
       printSymbolPerformance();
+      printTimeSegments();
       printBreakdown("No Trade Reasons", noTradeReasonBreakdown);
       printBreakdown("By Signal Type (Signals)", signalTypeSignalBreakdown);
       printBreakdown("By Signal Type (Executed Trades)", signalTypeExecutedBreakdown);
@@ -770,6 +1016,58 @@ public final class Backtest {
       printBreakdown("By Regime (Candles)", regimeCandleBreakdown);
       printBreakdown("By Regime (Executed Trades)", regimeExecutedTradeBreakdown);
       System.out.println("============================================================");
+    }
+
+    private void printTimeSegments() {
+      System.out.println("Time Segments (chronological 60/20/20):");
+      if (acceptedTrades.isEmpty()) {
+        System.out.println("  - none");
+        System.out.println();
+        return;
+      }
+      long min = acceptedTrades.stream().mapToLong(t -> t.entryTime).min().orElse(0L);
+      long max = acceptedTrades.stream().mapToLong(t -> t.entryTime).max().orElse(min);
+      long span = Math.max(1L, max - min);
+      long validationStart = min + Math.round(span * 0.60);
+      long outOfSampleStart = min + Math.round(span * 0.80);
+      Segment development = new Segment("DEVELOPMENT");
+      Segment validation = new Segment("VALIDATION");
+      Segment outOfSample = new Segment("OUT_OF_SAMPLE");
+      for (BacktestTrade trade : acceptedTrades) {
+        if (trade.entryTime < validationStart) development.add(trade);
+        else if (trade.entryTime < outOfSampleStart) validation.add(trade);
+        else outOfSample.add(trade);
+      }
+      development.print();
+      validation.print();
+      outOfSample.print();
+      System.out.println();
+    }
+
+    private final class Segment {
+      final String name;
+      int trades;
+      double sumR;
+      double winsR;
+      double lossesR;
+
+      Segment(String name) { this.name = name; }
+
+      void add(BacktestTrade trade) {
+        double r = netRiskMultiple(trade);
+        trades++;
+        sumR += r;
+        if (r > 0) winsR += r;
+        if (r < 0) lossesR += Math.abs(r);
+      }
+
+      void print() {
+        double expectancy = trades == 0 ? 0.0 : sumR / trades;
+        double pf = lossesR == 0.0 ? 0.0 : winsR / lossesR;
+        System.out.println(String.format(Locale.US,
+            "  %s -> trades=%d | expectancy=%.3fR | PF=%.2f | sum=%.2fR",
+            name, trades, expectancy, pf, sumR));
+      }
     }
 
     private void printBreakdown(String title, Map<String, Integer> map) {
@@ -840,7 +1138,13 @@ public final class Backtest {
             funding.put((long) row[0], row[1]);
           }
         } catch (Exception e) {
-          // Funding history optional
+          Log.error("ERROR",
+              "component", "Backtest",
+              "mode", "ADVANCED",
+              "operation", "fetchFundingRateHistory",
+              "symbol", symbol,
+              "exception", e.getClass().getSimpleName(),
+              "message", e.getMessage());
         }
       }
 

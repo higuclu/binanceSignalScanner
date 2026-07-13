@@ -21,6 +21,8 @@ public class Main {
   public static void main(String[] args) throws Exception {
     Mode mode = Mode.fromArgs(args);
     String paper = argOrEnv(args, "--paper", "PAPER");
+    boolean paperOnce = isTruthy(argOrEnv(args, "--paper-once", "PAPER_ONCE"));
+    String paperMarketArg = argOrEnv(args, "--paper-market", "PAPER_MARKET");
     String backtest = argOrEnv(args, "--backtest", "BACKTEST");
     String singleSymbol = argOrEnv(args, "--symbol", "SYMBOL");
     String multiSymbols = argOrEnv(args, "--symbols", "SYMBOLS");
@@ -30,6 +32,13 @@ public class Main {
     String backtestMarket = argOrEnv(args, "--market", "BACKTEST_MARKET");
     String timeframeOverride = argOrEnv(args, "--timeframe", "BACKTEST_TIMEFRAME");
     Integer maxBarsInTrade = argIntOrEnv(args, "--max-bars", "BACKTEST_MAX_BARS");
+
+    // Explicit CLI symbol selection overrides SYMBOL/SYMBOLS values from .env.
+    if (argValue(args, "--symbol") != null && argValue(args, "--symbols") == null) {
+      multiSymbols = null;
+    } else if (argValue(args, "--symbols") != null) {
+      singleSymbol = null;
+    }
 
     MarketApi futuresApi = new BinanceFuturesApi(Config.FUTURES_BASE);
     MarketApi spotApi = new BinanceSpotApi(Config.SPOT_BASE);
@@ -44,8 +53,13 @@ public class Main {
       SignalReport.run(path);
       return;
     }
+    if (report != null && report.equalsIgnoreCase("paper")) {
+      PaperPerformanceReport.run(new PaperTradeStore());
+      return;
+    }
 
-    if (isTruthy(paper)) {
+    // An explicit backtest request must take precedence over PAPER=true in .env.
+    if (backtest == null && isTruthy(paper)) {
       String timeframe = timeframeOverride != null && !timeframeOverride.isBlank()
           ? timeframeOverride.trim()
           : Config.ADVANCED_INTERVAL;
@@ -58,18 +72,48 @@ public class Main {
         targets = PaperTradingService.defaultSymbols();
       }
 
+      String paperMarket = paperMarketArg == null || paperMarketArg.isBlank()
+          ? "FUTURES" : paperMarketArg.trim().toUpperCase(Locale.ROOT);
+      boolean paperFutures = "FUTURES".equals(paperMarket);
+      MarketApi paperApi = paperFutures ? futuresApi : spotApi;
       PaperTradeStore store = new PaperTradeStore();
-      PaperTradingService service = new PaperTradingService(spotApi, store, timeframe, maxBars);
+      PaperTradingService service = new PaperTradingService(
+          paperApi, store, timeframe, maxBars, paperMarket, paperFutures);
+      long previousCycleFinishedAt = 0L;
 
       while (true) {
+        long cycleStartedAt = System.currentTimeMillis();
         try {
+          if (previousCycleFinishedAt > 0L) {
+            long gapMs = cycleStartedAt - previousCycleFinishedAt;
+            if (gapMs > Config.HEALTH_STALE_AFTER_SECONDS * 1000L) {
+              Log.warn("SCAN_GAP_DETECTED",
+                  "gapSeconds", gapMs / 1000L,
+                  "likelySleepOrSuspend", true);
+            }
+          }
           PaperTradingService.CycleSummary summary = service.runCycle(targets);
+          long cycleFinishedAt = System.currentTimeMillis();
+          RuntimeHealth.writePaperHeartbeat(
+              paperMarket, timeframe, targets,
+              summary.openTradeCount, summary.pendingTradeCount,
+              summary.tradingPaused, summary.pauseReason,
+              summary.realizedPnlAmountToday,
+              cycleStartedAt, cycleFinishedAt, true, "");
+          Log.info("PAPER_HEARTBEAT",
+              "market", paperMarket,
+              "timeframe", timeframe,
+              "openTrades", summary.openTradeCount,
+              "pendingTrades", summary.pendingTradeCount,
+              "dailyPnlAmount", summary.realizedPnlAmountToday,
+              "cycleDurationMs", cycleFinishedAt - cycleStartedAt);
           ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Europe/Istanbul"));
 
           System.out.printf(
               Locale.US,
-              "%n[%s] PAPER SPOT %s | Open Trades=%d | Pending Trades=%d | Paused=%s | Reason=%s | DailyPnL=$%.2f | ConsecutiveLosses=%d | New Pending=%d | New Open=%d | Closed=%d | Cancelled=%d | Cycle Realized PnL=%.2f%% | Cycle Realized PnL Amount=$%.2f%n",
+              "%n[%s] PAPER %s %s | Open Trades=%d | Pending Trades=%d | Paused=%s | Reason=%s | DailyPnL=$%.2f | ConsecutiveLosses=%d | New Pending=%d | New Open=%d | Closed=%d | Cancelled=%d | Cycle Realized PnL=%.2f%% | Cycle Realized PnL Amount=$%.2f%n",
               now,
+              paperMarket,
               timeframe,
               summary.openTradeCount,
               summary.pendingTradeCount,
@@ -136,11 +180,28 @@ public class Main {
                 trade.closeReason);
           }
         } catch (Exception e) {
+          Log.error("ERROR",
+              "component", "Main",
+              "mode", "PAPER",
+              "operation", "runCycle",
+              "exception", e.getClass().getSimpleName(),
+              "message", e.getMessage());
           System.out.println("ERROR: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+          RuntimeHealth.writePaperHeartbeat(
+              paperMarket, timeframe, targets, -1, -1, false, "",
+              0.0, cycleStartedAt, System.currentTimeMillis(), false,
+              e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+
+        previousCycleFinishedAt = System.currentTimeMillis();
+
+        if (paperOnce) {
+          break;
         }
 
         Thread.sleep(Config.SCAN_EVERY_SECONDS * 1000L);
       }
+      return;
     }
 
     if (backtest != null && backtest.equalsIgnoreCase("scalp")) {
@@ -331,6 +392,12 @@ public class Main {
           btcInfo = futuresContext.getTrendDescription();
           sessionInfo = TradingSession.getSessionDescription();
         } catch (Exception e) {
+          Log.error("ERROR",
+              "component", "Main",
+              "mode", String.valueOf(mode),
+              "operation", "loadContextHeader",
+              "exception", e.getClass().getSimpleName(),
+              "message", e.getMessage());
           btcInfo = "BTC=?";
           sessionInfo = "Session=?";
         }
@@ -389,6 +456,12 @@ public class Main {
           }
         }
       } catch (Exception e) {
+        Log.error("ERROR",
+            "component", "Main",
+            "mode", String.valueOf(mode),
+            "operation", "scanLoop",
+            "exception", e.getClass().getSimpleName(),
+            "message", e.getMessage());
         System.out.println("ERROR: " + e.getClass().getSimpleName() + ": " + e.getMessage());
       }
 
@@ -506,6 +579,13 @@ public class Main {
     try {
       return Integer.parseInt(v);
     } catch (Exception e) {
+      Log.error("ERROR",
+          "component", "Main",
+          "operation", "parseIntArg",
+          "key", key,
+          "value", v,
+          "exception", e.getClass().getSimpleName(),
+          "message", e.getMessage());
       return null;
     }
   }
@@ -525,6 +605,14 @@ public class Main {
     try {
       return Integer.parseInt(env.trim());
     } catch (Exception e) {
+      Log.error("ERROR",
+          "component", "Main",
+          "operation", "parseIntEnv",
+          "key", key,
+          "envKey", envKey,
+          "value", env,
+          "exception", e.getClass().getSimpleName(),
+          "message", e.getMessage());
       return null;
     }
   }

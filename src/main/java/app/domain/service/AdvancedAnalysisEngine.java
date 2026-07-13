@@ -23,7 +23,6 @@ import java.util.*;
  * - Signal types: SPOT LONG, FUTURES LONG, FUTURES SHORT, NO TRADE
  */
 public final class AdvancedAnalysisEngine {
-  private static final Set<String> ALLOWED_SYMBOLS = Set.of("BTCUSDT", "DOGEUSDT", "BNBUSDT");
   private final MarketApi api;
   private final String symbol;
   private final boolean allowShort;
@@ -146,7 +145,7 @@ public final class AdvancedAnalysisEngine {
   public AnalysisResult analyze(String primaryTimeframe) throws Exception {
     AnalysisResult result = new AnalysisResult();
 
-    if (!isAllowedSymbol(symbol)) {
+    if (!isTradableSymbol(symbol)) {
       invalidateForFilter(result, "SYMBOL_FILTER");
       return result;
     }
@@ -189,6 +188,7 @@ public final class AdvancedAnalysisEngine {
     // 3. Market Regime
     result.regime = MarketRegime.detect(highs, lows, closes, volumes);
     if (result.regime == null || result.regime.regime == MarketRegime.Regime.UNCLEAR) {
+      logPrefilterDecision(result, Direction.NEUTRAL, 0, "REGIME_UNCLEAR");
       invalidateForFilter(result, "REGIME_UNCLEAR");
       return result;
     }
@@ -207,6 +207,7 @@ public final class AdvancedAnalysisEngine {
     Direction preSignalDirection = estimateIntendedDirection(result);
 
     if (result.regime.regime == MarketRegime.Regime.RANGE && !isRangeBreakoutCandidate(result, currentPrice)) {
+      logPrefilterDecision(result, preSignalDirection, 0, "RANGE_FILTER");
       invalidateForFilter(result, "REGIME_RANGE_FILTER");
       return result;
     }
@@ -222,9 +223,12 @@ public final class AdvancedAnalysisEngine {
 
     int htfPenalty = calculateHtfConflictPenalty(result.timeframes, preSignalDirection);
     if (result.futuresData != null && htfPenalty >= 5) {
+      logPrefilterDecision(result, preSignalDirection, htfPenalty, "HTF_DIRECTION_CONFLICT");
       invalidateForFilter(result, "HTF_DIRECTION_CONFLICT");
       return result;
     }
+
+    logPrefilterDecision(result, preSignalDirection, htfPenalty, "SIGNAL_ACCEPTED");
 
     // 6. Calculate total score
     int totalScore = 0;
@@ -250,7 +254,7 @@ public final class AdvancedAnalysisEngine {
     }
 
     result.totalScore = totalScore;
-    result.criteriaCount = 9; // Number of criteria evaluated
+    result.criteriaCount = 0; // Filled with direction-aligned evidence later.
 
     // 7. Signal decision
     decideSignal(result, currentPrice);
@@ -266,8 +270,8 @@ public final class AdvancedAnalysisEngine {
     return result;
   }
 
-  private boolean isAllowedSymbol(String symbol) {
-    return symbol != null && ALLOWED_SYMBOLS.contains(symbol.trim().toUpperCase(Locale.ROOT));
+  private boolean isTradableSymbol(String symbol) {
+    return symbol != null && symbol.trim().toUpperCase(Locale.ROOT).endsWith("USDT");
   }
 
   private void invalidateForFilter(AnalysisResult result, String reason) {
@@ -476,9 +480,9 @@ public final class AdvancedAnalysisEngine {
       result.score = +2;
     } else if (result.overbought && div.bearishDivergence) {
       result.score = -2;
-    } else if (result.rsi < 40) {
+    } else if (result.rsi > 55) {
       result.score = +1;
-    } else if (result.rsi > 60) {
+    } else if (result.rsi < 45) {
       result.score = -1;
     } else {
       result.score = 0;
@@ -646,29 +650,52 @@ public final class AdvancedAnalysisEngine {
     if (result.rsiAnalysis.score < 0) bearishCount++;
     if (result.macdAnalysis.score > 0) bullishCount++;
     if (result.macdAnalysis.score < 0) bearishCount++;
-    if (result.volumeAnalysis != null && result.volumeAnalysis.score > 0) bullishCount++;
+    // RVOL is directionless; breakout direction is evaluated separately.
     if (result.patterns != null && result.patterns.hasBullishPattern()) bullishCount++;
     if (result.patterns != null && result.patterns.hasBearishPattern()) bearishCount++;
 
     Direction intendedDirection;
+    String directionResolution;
     if (bullishCount > bearishCount) {
       intendedDirection = Direction.LONG;
+      directionResolution = "DIRECT_COUNT";
     } else if (bearishCount > bullishCount) {
       intendedDirection = Direction.SHORT;
+      directionResolution = "DIRECT_COUNT";
     } else {
-      intendedDirection = Direction.NEUTRAL;
+      intendedDirection = resolveTiedDirection(result);
+      if (result.regime != null &&
+          result.regime.regime == MarketRegime.Regime.TREND &&
+          result.regime.direction != null &&
+          !result.regime.direction.isNeutral()) {
+        directionResolution = intendedDirection.isNeutral() ? "NEUTRAL" : "REGIME_TIEBREAKER";
+      } else {
+        TimeframeAnalysis tf4h = result.timeframes != null ? result.timeframes.get("4h") : null;
+        if (tf4h != null && tf4h.direction != null && !tf4h.direction.isNeutral() && !intendedDirection.isNeutral()) {
+          directionResolution = "TF4H_TIEBREAKER";
+        } else {
+          directionResolution = "NEUTRAL";
+        }
+      }
     }
     result.intendedDirection = intendedDirection;
     result.btcContext = analyzeContextSymbol("BTCUSDT", "1h");
     result.ethContext = analyzeContextSymbol("ETHUSDT", "1h");
 
+    if (intendedDirection == Direction.NEUTRAL) {
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, 0, "INTENDED_DIRECTION_NEUTRAL", directionResolution);
+    }
+
     // Rulebook sec. 3: Market regime check
     if (result.regime.regime == MarketRegime.Regime.UNCLEAR) {
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, 0, "REGIME_UNCLEAR", directionResolution);
       invalidateSignal(result, "Market regime unclear, no trade");
       return;
     }
 
     if (result.regime.direction != Direction.NEUTRAL && intendedDirection != result.regime.direction) {
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, 0,
+          intendedDirection == Direction.NEUTRAL ? "INTENDED_DIRECTION_NEUTRAL" : "REGIME_DIRECTION_CONFLICT", directionResolution);
       invalidateSignal(result, "Intended direction conflicts with regime direction");
       return;
     }
@@ -712,6 +739,15 @@ public final class AdvancedAnalysisEngine {
     int rulebookScore = RulebookScoring.calculateTotalScore(result, intendedDirection, priceBreakingOut);
     result.totalScore = rulebookScore;
     result.confidenceScore = (rulebookScore / 110.0) * 100.0; // Convert to percentage
+    result.criteriaCount = countAlignedCriteria(result, intendedDirection, priceBreakingOut);
+
+    if (result.criteriaCount < Config.ADVANCED_MIN_CRITERIA) {
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore,
+          "INSUFFICIENT_ALIGNED_CRITERIA", directionResolution);
+      invalidateSignal(result, String.format("Only %d aligned criteria (min: %d)",
+          result.criteriaCount, Config.ADVANCED_MIN_CRITERIA));
+      return;
+    }
 
     int htfPenalty = calculateHtfConflictPenalty(result.timeframes, result.intendedDirection);
     int minScore = Config.ADVANCED_SCORE_WATCHLIST;
@@ -727,6 +763,7 @@ public final class AdvancedAnalysisEngine {
     // <40 = NO TRADE
 
     if (rulebookScore < minScore) {
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore, "SCORE_TOO_LOW", directionResolution);
       invalidateSignal(result, String.format("Score too low (score: %d/110)", rulebookScore));
       return;
     }
@@ -734,23 +771,29 @@ public final class AdvancedAnalysisEngine {
     if (rulebookScore >= Config.ADVANCED_SCORE_FUTURES_STRONG) {
       // 85+ = Strong signal, suitable for futures
       if (intendedDirection == Direction.LONG) {
-        result.signalType = "FUTURES LONG";
+        result.signalType = result.futuresData != null ? "FUTURES LONG" : "SPOT LONG";
         result.reasoning = String.format("Strong bullish signal (score: %d/110)", rulebookScore);
       } else if (intendedDirection == Direction.SHORT && allowShort) {
         result.signalType = "FUTURES SHORT";
         result.reasoning = String.format("Strong bearish signal (score: %d/110)", rulebookScore);
       } else {
+        logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore,
+            intendedDirection == Direction.SHORT ? "SHORT_NOT_ALLOWED" : "INTENDED_DIRECTION_NEUTRAL", directionResolution);
         invalidateSignal(result, "Score high but direction unclear or short not allowed");
       }
     } else if (rulebookScore >= Config.ADVANCED_SCORE_SPOT_STRONG) {
       // 70-84 = Spot Long or controlled Futures
       if (intendedDirection == Direction.LONG) {
-        result.signalType = "SPOT LONG";
-        result.reasoning = String.format("Strong long signal (score: %d/110)", rulebookScore);
+        boolean futuresLong = result.futuresData != null;
+        result.signalType = futuresLong ? "FUTURES LONG" : "SPOT LONG";
+        result.reasoning = String.format("%s long signal (score: %d/110)",
+            futuresLong ? "Controlled futures" : "Strong spot", rulebookScore);
       } else if (intendedDirection == Direction.SHORT && allowShort) {
         result.signalType = "FUTURES SHORT";
         result.reasoning = String.format("Controlled short signal (score: %d/110)", rulebookScore);
       } else {
+        logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore,
+            intendedDirection == Direction.SHORT ? "SHORT_NOT_ALLOWED" : "INTENDED_DIRECTION_NEUTRAL", directionResolution);
         invalidateSignal(result, "Score moderate but direction unclear");
       }
     } else if (rulebookScore >= Config.ADVANCED_SCORE_SPOT_SELECTIVE) {
@@ -759,13 +802,17 @@ public final class AdvancedAnalysisEngine {
         result.signalType = "SPOT LONG";
         result.reasoning = String.format("Selective long signal (score: %d/110)", rulebookScore);
       } else {
+        logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore,
+            intendedDirection == Direction.SHORT ? "SHORT_NOT_ALLOWED" : "INTENDED_DIRECTION_NEUTRAL", directionResolution);
         invalidateSignal(result, "Score moderate, only selective longs allowed");
       }
     } else if (rulebookScore >= Config.ADVANCED_SCORE_WATCHLIST) {
       // 40-54 = Watchlist, no trade
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore, "WATCHLIST_ONLY", directionResolution);
       invalidateSignal(result, String.format("Watchlist only (score: %d/110)", rulebookScore));
     } else {
       // <40 = NO TRADE
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore, "SCORE_TOO_LOW", directionResolution);
       invalidateSignal(result, String.format("Score too low (score: %d/110)", rulebookScore));
     }
 
@@ -794,6 +841,98 @@ public final class AdvancedAnalysisEngine {
             result.futuresData.fundingRatePct()));
       }
     }
+
+    if (!"NO TRADE".equals(result.signalType)) {
+      logSignalDecision(result, bullishCount, bearishCount, currentPrice, rulebookScore, "SIGNAL_ACCEPTED", directionResolution);
+    }
+  }
+
+  private int countAlignedCriteria(AnalysisResult result, Direction direction, boolean directionalBreakout) {
+    int count = 0;
+    boolean wantLong = direction.isLong();
+    if (wantLong ? result.emaStructure.score > 0 : result.emaStructure.score < 0) count++;
+    if (wantLong ? result.rsiAnalysis.score > 0 : result.rsiAnalysis.score < 0) count++;
+    if (wantLong ? result.macdAnalysis.score > 0 : result.macdAnalysis.score < 0) count++;
+    if (directionalBreakout && result.volumeAnalysis.spike) count++;
+
+    TimeframeAnalysis tf4h = result.timeframes != null ? result.timeframes.get("4h") : null;
+    if (tf4h != null && tf4h.direction == direction) count++;
+    if (result.btcContext != null && result.btcContext.direction == direction) count++;
+    if (result.patterns != null && (wantLong
+        ? result.patterns.hasBullishPattern() : result.patterns.hasBearishPattern())) count++;
+    if (RulebookScoring.calculateConfluenceScore(result.fibLevels, result.srLevels,
+        result.emaStructure, result.currentPrice, direction) > 0.0) count++;
+    return count;
+  }
+
+  private void logPrefilterDecision(AnalysisResult result, Direction preSignalDirection, int htfPenalty, String blockedReason) {
+    if (Config.BACKTEST_MODE) return;
+    Log.info("PREFILTER_DECISION",
+        "symbol", symbol,
+        "preSignalDirection", preSignalDirection,
+        "regimeType", regimeType(result),
+        "regimeDirection", regimeDirection(result),
+        "htfPenalty", htfPenalty,
+        "blockedReason", blockedReason);
+  }
+
+  private void logSignalDecision(
+      AnalysisResult result,
+      int bullishCount,
+      int bearishCount,
+      double currentPrice,
+      int rulebookScore,
+      String vetoReason,
+      String directionResolution
+  ) {
+    if (Config.BACKTEST_MODE) return;
+    Log.info("SIGNAL_DECISION",
+        "symbol", symbol,
+        "bullishCount", bullishCount,
+        "bearishCount", bearishCount,
+        "intendedDirection", result == null ? null : result.intendedDirection,
+        "directionResolution", directionResolution,
+        "regimeType", regimeType(result),
+        "regimeDirection", regimeDirection(result),
+        "breakoutConfirmed", result != null && result.breakoutConfirmed,
+        "currentPrice", currentPrice,
+        "rulebookScore", rulebookScore,
+        "confidenceScore", result == null ? null : result.confidenceScore,
+        "signalType", result == null ? null : result.signalType,
+        "vetoReason", vetoReason);
+  }
+
+  private Direction resolveTiedDirection(AnalysisResult result) {
+    if (result != null &&
+        result.regime != null &&
+        result.regime.regime == MarketRegime.Regime.TREND &&
+        result.regime.direction != null &&
+        !result.regime.direction.isNeutral()) {
+      return result.regime.direction;
+    }
+
+    if (result != null && result.timeframes != null) {
+      TimeframeAnalysis tf4h = result.timeframes.get("4h");
+      if (tf4h != null && tf4h.direction != null && !tf4h.direction.isNeutral()) {
+        return tf4h.direction;
+      }
+    }
+
+    return Direction.NEUTRAL;
+  }
+
+  private String regimeType(AnalysisResult result) {
+    if (result == null || result.regime == null || result.regime.regime == null) {
+      return "UNKNOWN";
+    }
+    return result.regime.regime.name();
+  }
+
+  private String regimeDirection(AnalysisResult result) {
+    if (result == null || result.regime == null || result.regime.direction == null) {
+      return "UNKNOWN";
+    }
+    return result.regime.direction.name();
   }
 
   /**
@@ -836,8 +975,10 @@ public final class AdvancedAnalysisEngine {
     double risk = Math.abs(result.entry - result.stopLoss);
 
     double tpDistance1 = risk * 1.0; // 1R
-    double tpDistance2 = risk * 2.0; // 2R
-    double tpDistance3 = risk * 3.0; // 3R
+    double targetR = result.regime.isVolatile() ? Config.MIN_RR_VOLATILE
+        : isFutures ? Config.MIN_RR_FUTURES : Config.MIN_RR_SPOT;
+    double tpDistance2 = risk * targetR;
+    double tpDistance3 = risk * Math.max(3.0, targetR + 0.5);
 
     if (isLong) {
       result.tp1 = result.entry + tpDistance1;
@@ -870,7 +1011,27 @@ public final class AdvancedAnalysisEngine {
   }
 
   private double determineEntry(AnalysisResult result, double currentPrice) {
-    if (result.srLevels == null) return 0.0;
+    double srCandidate = getSrCandidate(result, currentPrice);
+    double ema50Candidate = getEma50Candidate(result, currentPrice);
+    double ema100Candidate = getEma100Candidate(result, currentPrice);
+    double fibCandidate = getFibCandidate(result, currentPrice);
+
+    if (result.srLevels == null) {
+      logEntryDecision(
+          result,
+          currentPrice,
+          0.0,
+          false,
+          false,
+          "NO_SR_LEVEL",
+          srCandidate,
+          ema50Candidate,
+          ema100Candidate,
+          fibCandidate,
+          false
+      );
+      return 0.0;
+    }
 
     if (result.breakoutConfirmed) {
       if (result.intendedDirection.isLong()) {
@@ -879,12 +1040,52 @@ public final class AdvancedAnalysisEngine {
             : (result.srLevels.getNearestResistance(currentPrice * (1.0 - Config.SR_TOLERANCE), Config.SR_TOLERANCE * 3.0) != null
                 ? result.srLevels.getNearestResistance(currentPrice * (1.0 - Config.SR_TOLERANCE), Config.SR_TOLERANCE * 3.0).price
                 : 0.0);
-        if (breakoutLevel > 0.0 && isRetestHolding(result, breakoutLevel, currentPrice)) {
+        boolean retestHolding = breakoutLevel > 0.0 && isRetestHolding(result, breakoutLevel, currentPrice);
+        if (retestHolding) {
+          logEntryDecision(
+              result,
+              currentPrice,
+              breakoutLevel,
+              false,
+              false,
+              "ENTRY_ACCEPTED",
+              srCandidate,
+              ema50Candidate,
+              ema100Candidate,
+              fibCandidate,
+              false
+          );
           return breakoutLevel;
         }
         if (breakoutLevel > 0.0 && result.breakoutCloseEntryAllowed) {
+          logEntryDecision(
+              result,
+              currentPrice,
+              result.lastClose,
+              false,
+              false,
+              "ENTRY_ACCEPTED",
+              srCandidate,
+              ema50Candidate,
+              ema100Candidate,
+              fibCandidate,
+              false
+          );
           return result.lastClose;
         }
+        logEntryDecision(
+            result,
+            currentPrice,
+            0.0,
+            false,
+            false,
+            breakoutLevel <= 0.0 ? "NO_BREAKOUT_RETEST" : "NO_BREAKOUT_CLOSE_ENTRY",
+            srCandidate,
+            ema50Candidate,
+            ema100Candidate,
+            fibCandidate,
+            false
+        );
         return 0.0;
       }
       if (result.intendedDirection.isShort()) {
@@ -893,12 +1094,52 @@ public final class AdvancedAnalysisEngine {
             : (result.srLevels.getNearestSupport(currentPrice * (1.0 + Config.SR_TOLERANCE), Config.SR_TOLERANCE * 3.0) != null
                 ? result.srLevels.getNearestSupport(currentPrice * (1.0 + Config.SR_TOLERANCE), Config.SR_TOLERANCE * 3.0).price
                 : 0.0);
-        if (breakoutLevel > 0.0 && isRetestHolding(result, breakoutLevel, currentPrice)) {
+        boolean retestHolding = breakoutLevel > 0.0 && isRetestHolding(result, breakoutLevel, currentPrice);
+        if (retestHolding) {
+          logEntryDecision(
+              result,
+              currentPrice,
+              breakoutLevel,
+              false,
+              false,
+              "ENTRY_ACCEPTED",
+              srCandidate,
+              ema50Candidate,
+              ema100Candidate,
+              fibCandidate,
+              false
+          );
           return breakoutLevel;
         }
         if (breakoutLevel > 0.0 && result.breakoutCloseEntryAllowed) {
+          logEntryDecision(
+              result,
+              currentPrice,
+              result.lastClose,
+              false,
+              false,
+              "ENTRY_ACCEPTED",
+              srCandidate,
+              ema50Candidate,
+              ema100Candidate,
+              fibCandidate,
+              false
+          );
           return result.lastClose;
         }
+        logEntryDecision(
+            result,
+            currentPrice,
+            0.0,
+            false,
+            false,
+            breakoutLevel <= 0.0 ? "NO_BREAKOUT_RETEST" : "NO_BREAKOUT_CLOSE_ENTRY",
+            srCandidate,
+            ema50Candidate,
+            ema100Candidate,
+            fibCandidate,
+            false
+        );
         return 0.0;
       }
     }
@@ -908,6 +1149,31 @@ public final class AdvancedAnalysisEngine {
         : findShortPullbackLevel(result, currentPrice);
 
     if (technicalLevel <= 0.0) {
+      String skippedReason = "NO_VALID_TECHNICAL_LEVEL";
+      if (srCandidate <= 0.0 && ema50Candidate <= 0.0 && ema100Candidate <= 0.0 && fibCandidate <= 0.0) {
+        skippedReason = "NO_VALID_TECHNICAL_LEVEL";
+      } else if (srCandidate <= 0.0) {
+        skippedReason = "NO_SR_LEVEL";
+      } else if (ema50Candidate <= 0.0) {
+        skippedReason = "NO_EMA50_CONFLUENCE";
+      } else if (ema100Candidate <= 0.0) {
+        skippedReason = "NO_EMA100_CONFLUENCE";
+      } else if (fibCandidate <= 0.0) {
+        skippedReason = "NO_FIB_CONFLUENCE";
+      }
+      logEntryDecision(
+          result,
+          currentPrice,
+          0.0,
+          false,
+          false,
+          skippedReason,
+          srCandidate,
+          ema50Candidate,
+          ema100Candidate,
+          fibCandidate,
+          false
+      );
       return 0.0;
     }
 
@@ -917,11 +1183,156 @@ public final class AdvancedAnalysisEngine {
     boolean hasDirectionalRejection = result.intendedDirection.isLong()
         ? hasBullishRejection(result, technicalLevel, currentPrice)
         : hasBearishRejection(result, technicalLevel, currentPrice);
+    boolean confluenceFallbackAccepted = isConfluenceFallbackAccepted(
+        result,
+        srCandidate,
+        ema50Candidate,
+        fibCandidate
+    );
     if (!hasDirectionalPattern && !hasDirectionalRejection) {
+      if (confluenceFallbackAccepted) {
+        logEntryDecision(
+            result,
+            currentPrice,
+            technicalLevel,
+            hasDirectionalPattern,
+            hasDirectionalRejection,
+            "ENTRY_ACCEPTED_CONFLUENCE_FALLBACK",
+            srCandidate,
+            ema50Candidate,
+            ema100Candidate,
+            fibCandidate,
+            confluenceFallbackAccepted
+        );
+        return technicalLevel;
+      }
+      logEntryDecision(
+          result,
+          currentPrice,
+          technicalLevel,
+          hasDirectionalPattern,
+          hasDirectionalRejection,
+          "NO_DIRECTIONAL_PATTERN",
+          srCandidate,
+          ema50Candidate,
+          ema100Candidate,
+          fibCandidate,
+          confluenceFallbackAccepted
+      );
       return 0.0;
     }
 
+    logEntryDecision(
+        result,
+        currentPrice,
+        technicalLevel,
+        hasDirectionalPattern,
+        hasDirectionalRejection,
+        "ENTRY_ACCEPTED",
+        srCandidate,
+        ema50Candidate,
+        ema100Candidate,
+        fibCandidate,
+        confluenceFallbackAccepted
+    );
     return technicalLevel;
+  }
+
+  private void logEntryDecision(
+      AnalysisResult result,
+      double currentPrice,
+      double chosenTechnicalLevel,
+      boolean hasDirectionalPattern,
+      boolean hasDirectionalRejection,
+      String skippedReason,
+      double srCandidate,
+      double ema50Candidate,
+      double ema100Candidate,
+      double fibCandidate,
+      boolean confluenceFallbackAccepted
+  ) {
+    if (Config.BACKTEST_MODE) return;
+    Log.info("ENTRY_DECISION",
+        "symbol", symbol,
+        "intendedDirection", result == null ? null : result.intendedDirection,
+        "breakoutConfirmed", result != null && result.breakoutConfirmed,
+        "breakoutLevel", result == null ? null : result.breakoutLevel,
+        "currentPrice", currentPrice,
+        "chosenTechnicalLevel", chosenTechnicalLevel,
+        "hasDirectionalPattern", hasDirectionalPattern,
+        "hasDirectionalRejection", hasDirectionalRejection,
+        "skippedReason", skippedReason,
+        "srCandidate", srCandidate,
+        "ema50Candidate", ema50Candidate,
+        "ema100Candidate", ema100Candidate,
+        "fibCandidate", fibCandidate,
+        "confluenceFallbackAccepted", confluenceFallbackAccepted);
+  }
+
+  private boolean isConfluenceFallbackAccepted(
+      AnalysisResult result,
+      double srCandidate,
+      double ema50Candidate,
+      double fibCandidate
+  ) {
+    if (result == null || result.intendedDirection == null || result.intendedDirection.isNeutral()) {
+      return false;
+    }
+
+    boolean srAndFib = srCandidate > 0.0 && fibCandidate > 0.0;
+    boolean ema50AndFib = ema50Candidate > 0.0 && fibCandidate > 0.0;
+    boolean srAndEma50 = srCandidate > 0.0 && ema50Candidate > 0.0;
+    return srAndFib || ema50AndFib || srAndEma50;
+  }
+
+  private double getSrCandidate(AnalysisResult result, double currentPrice) {
+    if (result == null || result.srLevels == null) {
+      return 0.0;
+    }
+    if (result.intendedDirection.isLong()) {
+      SupportResistance.Level support = result.srLevels.getNearestSupport(currentPrice, 0.025);
+      return support != null ? support.price : 0.0;
+    }
+    if (result.intendedDirection.isShort()) {
+      SupportResistance.Level resistance = result.srLevels.getNearestResistance(currentPrice, 0.025);
+      return resistance != null ? resistance.price : 0.0;
+    }
+    return 0.0;
+  }
+
+  private double getEma50Candidate(AnalysisResult result, double currentPrice) {
+    if (result == null || result.emaStructure == null) {
+      return 0.0;
+    }
+    return result.intendedDirection.isLong()
+        ? chooseHigherBelowCurrent(0.0, result.emaStructure.ema50, currentPrice)
+        : chooseLowerAboveCurrent(0.0, result.emaStructure.ema50, currentPrice);
+  }
+
+  private double getEma100Candidate(AnalysisResult result, double currentPrice) {
+    if (result == null || result.emaStructure == null) {
+      return 0.0;
+    }
+    return result.intendedDirection.isLong()
+        ? chooseHigherBelowCurrent(0.0, result.emaStructure.ema100, currentPrice)
+        : chooseLowerAboveCurrent(0.0, result.emaStructure.ema100, currentPrice);
+  }
+
+  private double getFibCandidate(AnalysisResult result, double currentPrice) {
+    if (result == null || result.fibLevels == null) {
+      return 0.0;
+    }
+    FibonacciAnalyzer.FibLevel fibLevel = result.fibLevels.getNearestLevel(currentPrice, 0.03);
+    if (fibLevel == null) {
+      return 0.0;
+    }
+    if (result.intendedDirection.isLong()) {
+      return fibLevel.price < currentPrice ? chooseHigherBelowCurrent(0.0, fibLevel.price, currentPrice) : 0.0;
+    }
+    if (result.intendedDirection.isShort()) {
+      return fibLevel.price > currentPrice ? chooseLowerAboveCurrent(0.0, fibLevel.price, currentPrice) : 0.0;
+    }
+    return 0.0;
   }
 
   private double findLongPullbackLevel(AnalysisResult result, double currentPrice) {

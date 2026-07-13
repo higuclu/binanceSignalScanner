@@ -16,6 +16,7 @@ Thumbs.db
 
 # Logs
 *.log
+runtime/
 
 # Java
 hs_err_pid*
@@ -23,3 +24,5 @@ replay_pid*
 
 # Project-local tool state
 .claude/
+paper-trades-state.bin
+paper-trades-state.bin.tmp

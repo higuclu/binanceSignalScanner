@@ -155,12 +155,21 @@ public final class Config {
   // Spread + Slippage maliyeti (gerçekçi backtest için)
   // Entry ve exit'te uygulanır, toplam maliyet 2x olur
   public static final double BACKTEST_SPREAD_SLIPPAGE_PCT = 0.0005; // 0.05% (tek yön)
+  public static final double BACKTEST_RISK_PER_TRADE = 0.005; // Equity'nin %0.5'i / işlem
+  public static final double BACKTEST_MAX_OPEN_RISK = 0.02; // Toplam açık risk: equity'nin %2'si
+  public static final boolean BACKTEST_VERBOSE = false;
+  public static final double PAPER_MAX_FUTURES_NOTIONAL_MULTIPLE = 3.0;
+  public static final double PAPER_MAX_SPOT_NOTIONAL_MULTIPLE = 1.0;
 
   // ============================================================================
   // LOGGING
   // ============================================================================
   public static final boolean LOG_SIGNALS = true;
   public static final String LOG_PATH = "signals.csv";
+  public static final boolean APP_LOG_ENABLED = true;
+  public static final String APP_LOG_PATH = "logs/application.log";
+  public static final String HEALTH_PATH = "runtime/health.properties";
+  public static final int HEALTH_STALE_AFTER_SECONDS = 120;
 
   // ============================================================================
   // INTRADAY MODE (15m) - v2.1 Optimized
