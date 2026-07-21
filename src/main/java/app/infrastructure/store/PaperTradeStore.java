@@ -110,6 +110,12 @@ public final class PaperTradeStore {
       if (value instanceof Map<?, ?> map) {
         for (Map.Entry<?, ?> entry : map.entrySet()) {
           if (entry.getKey() instanceof String id && entry.getValue() instanceof PaperTrade trade) {
+            // States written by the pre-chronological replay engine can be
+            // identified by overshooting the configured maximum in one cycle.
+            if (!trade.replayEvaluated && trade.barsOpen > Config.SCALP_BACKTEST_MAX_BARS_AFTER_SIGNAL) {
+              trade.replayEvaluated = true;
+              trade.replayedBars = trade.barsOpen;
+            }
             trades.put(id, trade);
           }
         }

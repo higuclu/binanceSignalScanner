@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 
 public final class PaperTradingService {
+  private static final ZoneId TRADING_ZONE = ZoneId.of("Europe/Istanbul");
   private static final int PENDING_TIMEOUT_BARS = 4;
   private static final double DEFAULT_ACCOUNT_BALANCE = 10_000.0;
   private static final double DEFAULT_RISK_PCT = 0.005;
@@ -60,7 +61,7 @@ public final class PaperTradingService {
     this.maxBarsInTrade = maxBarsInTrade;
     this.market = "FUTURES".equalsIgnoreCase(market) ? "FUTURES" : "SPOT";
     this.allowShort = allowShort && "FUTURES".equals(this.market);
-    this.currentTradingDay = LocalDate.now();
+    this.currentTradingDay = LocalDate.now(TRADING_ZONE);
     this.realizedPnlAmountToday = 0.0;
     this.consecutiveLosses = 0;
     this.tradingPaused = false;
@@ -131,6 +132,11 @@ public final class PaperTradingService {
           logSymbolDecision(symbol, analysis, "POSITION_SIZING_NULL");
           continue;
         }
+        if (correlatedDirectionalRisk(analysis.intendedDirection) + sizing.riskAmount >
+            DEFAULT_ACCOUNT_BALANCE * 0.01) {
+          logSymbolDecision(symbol, analysis, "CORRELATED_DIRECTION_RISK_LIMIT");
+          continue;
+        }
 
         List<Candle> candles = api.fetchKlines(symbol, timeframe, 2);
         if (candles.isEmpty()) {
@@ -196,6 +202,10 @@ public final class PaperTradingService {
         if (activeTradeCount() >= MAX_OPEN_TRADES) {
           continue;
         }
+        if (openCorrelatedDirectionalRisk(trade.direction) + trade.riskAmount >
+            DEFAULT_ACCOUNT_BALANCE * 0.01) {
+          continue;
+        }
         trade.status = PaperTrade.Status.OPEN;
         trade.openedTime = System.currentTimeMillis();
         trade.entryTime = trade.openedTime;
@@ -236,6 +246,24 @@ public final class PaperTradingService {
           .filter(c -> trade.lastObservedOpenCandleOpenTime == 0L || c.openTime >= trade.lastObservedOpenCandleOpenTime)
           .toList();
       if (unseen.isEmpty()) {
+        continue;
+      }
+      long replayBars = unseen.stream()
+          .filter(c -> c.openTime > trade.lastObservedOpenCandleOpenTime)
+          .count();
+      if (replayBars > 1) {
+        trade.replayEvaluated = true;
+        trade.replayedBars += (int) replayBars;
+        Log.warn("MISSED_CANDLES_REPLAYED",
+            "symbol", trade.symbol,
+            "tradeId", trade.id,
+            "count", replayBars,
+            "policy", "CHRONOLOGICAL_CANDLE_STOP_FIRST");
+        for (Candle candle : unseen) {
+          if (candle.openTime <= trade.lastObservedOpenCandleOpenTime) continue;
+          if (processReplayCandle(trade, candle, closed)) break;
+        }
+        if (trade.status == PaperTrade.Status.OPEN) store.saveTrade(trade);
         continue;
       }
       Candle liveCandle = aggregateConservatively(unseen);
@@ -400,6 +428,75 @@ public final class PaperTradingService {
     return closed;
   }
 
+  private boolean processReplayCandle(PaperTrade trade, Candle candle, List<PaperTrade> closed) {
+    trade.barsOpen++;
+    trade.lastObservedOpenCandleOpenTime = candle.openTime;
+    double effectiveStop = trade.breakEvenArmed ? trade.entryPrice : trade.stopLoss;
+    boolean stopHit = trade.direction == Direction.LONG
+        ? candle.low <= effectiveStop : candle.high >= effectiveStop;
+    boolean tp1Hit = trade.direction == Direction.LONG
+        ? candle.high >= trade.tp1 : candle.low <= trade.tp1;
+    boolean tp2Hit = trade.direction == Direction.LONG
+        ? candle.high >= trade.tp2 : candle.low <= trade.tp2;
+
+    if (!trade.tp1Touched) {
+      if (stopHit) {
+        logTradeEvent("STOP_HIT", trade, "effectiveStop", effectiveStop,
+            "barsOpen", trade.barsOpen, "reason", "INITIAL_STOP", "replay", true);
+        closeTrade(trade, "LOSS", trade.stopLoss,
+            pnlPct(trade.entryPrice, trade.stopLoss, trade.direction) - transactionCostPct(), -1.0);
+        closed.add(trade);
+        return true;
+      }
+      if (tp1Hit) {
+        trade.tp1Touched = true;
+        trade.partialTaken = true;
+        trade.breakEvenArmed = true;
+        trade.realizedPnl = pnlPct(trade.entryPrice, trade.tp1, trade.direction) * 0.5;
+        logTradeEvent("TP1_HIT", trade, "barsOpen", trade.barsOpen, "replay", true);
+        if (tp2Hit) {
+          closeReplayWin(trade, closed);
+          return true;
+        }
+      }
+    } else {
+      if (stopHit) {
+        closeTrade(trade, "BREAKEVEN", trade.entryPrice,
+            trade.realizedPnl - transactionCostPct(),
+            riskMultiple(trade.entryPrice, trade.stopLoss, trade.tp1, trade.direction) * 0.5);
+        closed.add(trade);
+        return true;
+      }
+      if (tp2Hit) {
+        closeReplayWin(trade, closed);
+        return true;
+      }
+    }
+
+    if (trade.barsOpen >= maxBarsInTrade) {
+      double remainingWeight = trade.partialTaken ? 0.5 : 1.0;
+      double remainingPnl = pnlPct(trade.entryPrice, candle.close, trade.direction) * remainingWeight;
+      closeTrade(trade, "EXPIRED", candle.close,
+          trade.realizedPnl + remainingPnl - transactionCostPct(),
+          trade.partialTaken
+              ? riskMultiple(trade.entryPrice, trade.stopLoss, trade.tp1, trade.direction) * 0.5
+                  + riskMultiple(trade.entryPrice, trade.stopLoss, candle.close, trade.direction) * 0.5
+              : riskMultiple(trade.entryPrice, trade.stopLoss, candle.close, trade.direction));
+      closed.add(trade);
+      return true;
+    }
+    return false;
+  }
+
+  private void closeReplayWin(PaperTrade trade, List<PaperTrade> closed) {
+    trade.tp2Touched = true;
+    double remainingPnl = pnlPct(trade.entryPrice, trade.tp2, trade.direction) * 0.5;
+    closeTrade(trade, "WIN", trade.tp2,
+        trade.realizedPnl + remainingPnl - transactionCostPct(),
+        partialRMultiple(trade.entryPrice, trade.stopLoss, trade.tp1, trade.tp2));
+    closed.add(trade);
+  }
+
   /**
    * When the host wakes from sleep we may have several unseen candles. Without
    * tick data their intrabar order is unknowable, so merge the range and let
@@ -436,7 +533,15 @@ public final class PaperTradingService {
     trade.rr = rr;
     trade.pnlAmount = trade.notionalValue * trade.pnl;
     trade.closeReason = closeReason;
-    updateRiskStateAfterClose(trade);
+    if (!trade.replayEvaluated) {
+      updateRiskStateAfterClose(trade);
+    } else {
+      Log.warn("REPLAY_RESULT_EXCLUDED_FROM_RISK",
+          "symbol", trade.symbol,
+          "tradeId", trade.id,
+          "closeReason", closeReason,
+          "replayedBars", trade.replayedBars);
+    }
     store.closeTrade(trade);
     logTradeEvent("TRADE_CLOSE", trade,
         "reason", closeReason,
@@ -445,7 +550,7 @@ public final class PaperTradingService {
   }
 
   private void resetDailyStatsIfNeeded() {
-    LocalDate today = LocalDate.now();
+    LocalDate today = LocalDate.now(TRADING_ZONE);
     if (!today.equals(currentTradingDay)) {
       currentTradingDay = today;
       realizedPnlAmountToday = 0.0;
@@ -456,14 +561,15 @@ public final class PaperTradingService {
   }
 
   private void restoreRiskState() {
-    LocalDate today = LocalDate.now(ZoneId.of("Europe/Istanbul"));
+    LocalDate today = LocalDate.now(TRADING_ZONE);
     realizedPnlAmountToday = 0.0;
     consecutiveLosses = 0;
     List<PaperTrade> closedToday = new ArrayList<>();
     for (PaperTrade trade : store.listAllTrades()) {
       if (trade.status != PaperTrade.Status.CLOSED || trade.exitTime <= 0L) continue;
+      if (trade.replayEvaluated) continue;
       LocalDate exitDay = Instant.ofEpochMilli(trade.exitTime)
-          .atZone(ZoneId.of("Europe/Istanbul")).toLocalDate();
+          .atZone(TRADING_ZONE).toLocalDate();
       if (today.equals(exitDay)) closedToday.add(trade);
     }
     closedToday.sort((a, b) -> Long.compare(a.exitTime, b.exitTime));
@@ -518,6 +624,26 @@ public final class PaperTradingService {
 
   private int activeTradeCount() {
     return store.listOpenTrades().size() + store.listPendingTrades().size();
+  }
+
+  private double correlatedDirectionalRisk(Direction direction) {
+    double total = openCorrelatedDirectionalRisk(direction);
+    for (PaperTrade trade : store.listPendingTrades()) {
+      if (trade.direction == direction && isCorrelatedMajor(trade.symbol)) total += trade.riskAmount;
+    }
+    return total;
+  }
+
+  private double openCorrelatedDirectionalRisk(Direction direction) {
+    double total = 0.0;
+    for (PaperTrade trade : store.listOpenTrades()) {
+      if (trade.direction == direction && isCorrelatedMajor(trade.symbol)) total += trade.riskAmount;
+    }
+    return total;
+  }
+
+  private static boolean isCorrelatedMajor(String symbol) {
+    return defaultSymbols().contains(symbol);
   }
 
   private List<PaperTrade> cancelAllPendingTrades(String reason) {

@@ -60,6 +60,8 @@ public final class PaperTrade implements Serializable {
   public double positionSize;
   public double notionalValue;
   public double pnlAmount;
+  public boolean replayEvaluated;
+  public int replayedBars;
 
   private PaperTrade(
       String id,
@@ -112,6 +114,8 @@ public final class PaperTrade implements Serializable {
     this.positionSize = 0.0;
     this.notionalValue = 0.0;
     this.pnlAmount = 0.0;
+    this.replayEvaluated = false;
+    this.replayedBars = 0;
   }
 
   public static PaperTrade fromAnalysis(String symbol, String market, AdvancedAnalysisEngine.AnalysisResult analysis, long signalTime) {

@@ -60,6 +60,8 @@ public class Main {
 
     // An explicit backtest request must take precedence over PAPER=true in .env.
     if (backtest == null && isTruthy(paper)) {
+      try (SingleInstanceLock ignored = SingleInstanceLock.acquire(
+          java.nio.file.Path.of("runtime", "paper-instance.lock"))) {
       String timeframe = timeframeOverride != null && !timeframeOverride.isBlank()
           ? timeframeOverride.trim()
           : Config.ADVANCED_INTERVAL;
@@ -200,6 +202,7 @@ public class Main {
         }
 
         Thread.sleep(Config.SCAN_EVERY_SECONDS * 1000L);
+      }
       }
       return;
     }

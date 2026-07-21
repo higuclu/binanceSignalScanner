@@ -22,8 +22,12 @@ public final class PaperPerformanceReport {
 
   public static boolean run(PaperTradeStore store) {
     List<PaperTrade> closed = new ArrayList<>();
+    int replayClosed = 0;
     for (PaperTrade trade : store.listAllTrades()) {
-      if (trade.status == PaperTrade.Status.CLOSED) closed.add(trade);
+      if (trade.status == PaperTrade.Status.CLOSED) {
+        if (trade.replayEvaluated) replayClosed++;
+        else closed.add(trade);
+      }
     }
     closed.sort(Comparator.comparingLong(t -> t.exitTime));
 
@@ -58,6 +62,7 @@ public final class PaperPerformanceReport {
         closed.size(), wins, losses, net,
         Double.isInfinite(profitFactor) ? "INF" : String.format(Locale.US, "%.2f", profitFactor),
         maxDrawdown, forwardDays, heartbeatFresh);
+    System.out.printf(Locale.US, "REPLAY RESULTS EXCLUDED | closed=%d%n", replayClosed);
     System.out.printf(Locale.US,
         "LIVE READINESS=%s | required: closed>=%d days>=%d net>0 PF>=%.2f maxDD<=$%.2f healthy=true%n",
         ready ? "PASS" : "FAIL", MIN_CLOSED_TRADES, MIN_FORWARD_DAYS,
