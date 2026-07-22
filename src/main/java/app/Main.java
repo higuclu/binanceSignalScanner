@@ -54,14 +54,21 @@ public class Main {
       return;
     }
     if (report != null && report.equalsIgnoreCase("paper")) {
-      PaperPerformanceReport.run(new PaperTradeStore());
+      String reportMarket = paperMarketArg == null || paperMarketArg.isBlank()
+          ? "FUTURES" : paperMarketArg.trim().toUpperCase(Locale.ROOT);
+      PaperPerformanceReport.run(
+          new PaperTradeStore(PaperRuntimePaths.state(reportMarket)),
+          PaperRuntimePaths.health(reportMarket));
       return;
     }
 
     // An explicit backtest request must take precedence over PAPER=true in .env.
     if (backtest == null && isTruthy(paper)) {
+      String paperMarket = paperMarketArg == null || paperMarketArg.isBlank()
+          ? "FUTURES" : paperMarketArg.trim().toUpperCase(Locale.ROOT);
       try (SingleInstanceLock ignored = SingleInstanceLock.acquire(
-          java.nio.file.Path.of("runtime", "paper-instance.lock"))) {
+          PaperRuntimePaths.lock(paperMarket))) {
+      Log.setFilePath(PaperRuntimePaths.log(paperMarket));
       String timeframe = timeframeOverride != null && !timeframeOverride.isBlank()
           ? timeframeOverride.trim()
           : Config.ADVANCED_INTERVAL;
@@ -71,14 +78,14 @@ public class Main {
         targets = List.of(singleSymbol.trim().toUpperCase(Locale.ROOT));
       }
       if (targets.isEmpty()) {
-        targets = PaperTradingService.defaultSymbols();
+        targets = "SPOT".equals(paperMarket)
+            ? new SpotUniverseSelector(spotApi).select(Config.TOP_N_BY_QUOTE_VOLUME)
+            : PaperTradingService.defaultSymbols();
       }
 
-      String paperMarket = paperMarketArg == null || paperMarketArg.isBlank()
-          ? "FUTURES" : paperMarketArg.trim().toUpperCase(Locale.ROOT);
       boolean paperFutures = "FUTURES".equals(paperMarket);
       MarketApi paperApi = paperFutures ? futuresApi : spotApi;
-      PaperTradeStore store = new PaperTradeStore();
+      PaperTradeStore store = new PaperTradeStore(PaperRuntimePaths.state(paperMarket));
       PaperTradingService service = new PaperTradingService(
           paperApi, store, timeframe, maxBars, paperMarket, paperFutures);
       long previousCycleFinishedAt = 0L;
@@ -97,6 +104,7 @@ public class Main {
           PaperTradingService.CycleSummary summary = service.runCycle(targets);
           long cycleFinishedAt = System.currentTimeMillis();
           RuntimeHealth.writePaperHeartbeat(
+              PaperRuntimePaths.health(paperMarket),
               paperMarket, timeframe, targets,
               summary.openTradeCount, summary.pendingTradeCount,
               summary.tradingPaused, summary.pauseReason,
@@ -190,6 +198,7 @@ public class Main {
               "message", e.getMessage());
           System.out.println("ERROR: " + e.getClass().getSimpleName() + ": " + e.getMessage());
           RuntimeHealth.writePaperHeartbeat(
+              PaperRuntimePaths.health(paperMarket),
               paperMarket, timeframe, targets, -1, -1, false, "",
               0.0, cycleStartedAt, System.currentTimeMillis(), false,
               e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -237,8 +246,7 @@ public class Main {
           targets = List.of(singleSymbol.trim().toUpperCase(Locale.ROOT));
         }
         if (targets.isEmpty()) {
-          Set<String> symbols = spotApi.fetchUsdtSymbols();
-          targets = spotApi.fetchTopByQuoteVolume(symbols, Config.TOP_N_BY_QUOTE_VOLUME, Config.MIN_PRICE);
+          targets = new SpotUniverseSelector(spotApi).select(Config.TOP_N_BY_QUOTE_VOLUME);
         }
         Backtest.runAdvanced(spotApi, targets, timeframe, klineLimit, "SPOT", false, maxBars);
         return;
@@ -257,8 +265,7 @@ public class Main {
         } else {
           Set<String> futuresSymbols = futuresApi.fetchUsdtSymbols();
           futuresTargets = futuresApi.fetchTopByQuoteVolume(futuresSymbols, Config.TOP_N_BY_QUOTE_VOLUME, Config.MIN_PRICE);
-          Set<String> spotSymbols = spotApi.fetchUsdtSymbols();
-          spotTargets = spotApi.fetchTopByQuoteVolume(spotSymbols, Config.TOP_N_BY_QUOTE_VOLUME, Config.MIN_PRICE);
+          spotTargets = new SpotUniverseSelector(spotApi).select(Config.TOP_N_BY_QUOTE_VOLUME);
         }
         Backtest.runAdvanced(futuresApi, futuresTargets, timeframe, klineLimit, "FUTURES", true, maxBars);
         Backtest.runAdvanced(spotApi, spotTargets, timeframe, klineLimit, "SPOT", false, maxBars);

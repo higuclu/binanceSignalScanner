@@ -26,6 +26,25 @@ public final class RuntimeHealth {
       boolean success,
       String error
   ) {
+    writePaperHeartbeat(Path.of(Config.HEALTH_PATH), market, timeframe, symbols, openTrades,
+        pendingTrades, paused, pauseReason, dailyPnl, cycleStartedAt, cycleFinishedAt, success, error);
+  }
+
+  public static void writePaperHeartbeat(
+      Path target,
+      String market,
+      String timeframe,
+      List<String> symbols,
+      int openTrades,
+      int pendingTrades,
+      boolean paused,
+      String pauseReason,
+      double dailyPnl,
+      long cycleStartedAt,
+      long cycleFinishedAt,
+      boolean success,
+      String error
+  ) {
     Properties values = new Properties();
     values.setProperty("updatedAt", Instant.ofEpochMilli(cycleFinishedAt).toString());
     values.setProperty("updatedAtEpochMs", Long.toString(cycleFinishedAt));
@@ -42,7 +61,6 @@ public final class RuntimeHealth {
     values.setProperty("success", Boolean.toString(success));
     values.setProperty("error", safe(error));
 
-    Path target = Path.of(Config.HEALTH_PATH);
     Path temp = target.resolveSibling(target.getFileName() + ".tmp");
     try {
       Path parent = target.toAbsolutePath().getParent();

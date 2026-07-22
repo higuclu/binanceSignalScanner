@@ -21,6 +21,10 @@ public final class PaperPerformanceReport {
   private PaperPerformanceReport() {}
 
   public static boolean run(PaperTradeStore store) {
+    return run(store, Path.of(Config.HEALTH_PATH));
+  }
+
+  public static boolean run(PaperTradeStore store, Path healthPath) {
     List<PaperTrade> closed = new ArrayList<>();
     int replayClosed = 0;
     for (PaperTrade trade : store.listAllTrades()) {
@@ -51,7 +55,7 @@ public final class PaperPerformanceReport {
         : (grossProfit > 0.0 ? Double.POSITIVE_INFINITY : 0.0);
     long firstSignal = closed.stream().mapToLong(t -> t.signalTime).min().orElse(System.currentTimeMillis());
     long forwardDays = Duration.ofMillis(Math.max(0L, System.currentTimeMillis() - firstSignal)).toDays();
-    boolean heartbeatFresh = heartbeatFresh();
+    boolean heartbeatFresh = heartbeatFresh(healthPath);
 
     boolean ready = closed.size() >= MIN_CLOSED_TRADES &&
         forwardDays >= MIN_FORWARD_DAYS && net > 0.0 &&
@@ -70,8 +74,7 @@ public final class PaperPerformanceReport {
     return ready;
   }
 
-  private static boolean heartbeatFresh() {
-    Path path = Path.of(Config.HEALTH_PATH);
+  private static boolean heartbeatFresh(Path path) {
     if (!Files.isRegularFile(path)) return false;
     try (var input = Files.newInputStream(path)) {
       Properties values = new Properties();

@@ -26,3 +26,5 @@ replay_pid*
 .claude/
 paper-trades-state.bin
 paper-trades-state.bin.tmp
+paper-trades-state-spot.bin
+paper-trades-state-spot.bin.tmp

@@ -11,7 +11,12 @@ import java.util.Locale;
 public final class Log {
   private static final Object FILE_LOCK = new Object();
   private static boolean fileFailureReported;
+  private static volatile Path filePath = Path.of(Config.APP_LOG_PATH);
   private Log() {}
+
+  public static void setFilePath(Path path) {
+    if (path != null) filePath = path;
+  }
 
   public static void info(String event, Object... keyValues) {
     print("INFO", event, keyValues);
@@ -63,7 +68,7 @@ public final class Log {
     if (!Config.APP_LOG_ENABLED || Config.BACKTEST_MODE) return;
     synchronized (FILE_LOCK) {
       try {
-        Path path = Path.of(Config.APP_LOG_PATH);
+        Path path = filePath;
         Path parent = path.toAbsolutePath().getParent();
         if (parent != null) Files.createDirectories(parent);
         Files.writeString(path, line + System.lineSeparator(), StandardCharsets.UTF_8,

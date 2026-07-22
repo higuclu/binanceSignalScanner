@@ -187,6 +187,18 @@ Sürekli paper izleme için `--paper-once=true` kaldırılır. Paper işlemleri
 risk %0,5, toplam açık risk üst sınırı %2'dir. Paper modu gerçek Binance emri
 oluşturmaz.
 
+Spot paper doğrulaması ayrı state, health ve log dosyalarıyla çalışır. Sembol
+verilmezse stablecoin/fiat/leveraged ürünleri eleyerek, spread'i `%0,08` altında
+ve en az 90 günlük geçmişi olan hacimli ilk 25 Spot USDT paritesini seçer:
+
+```bash
+./gradlew run --args="--paper=true --paper-market=SPOT --timeframe=15m --max-bars=96"
+```
+
+Spot dosyaları `paper-trades-state-spot.bin`,
+`runtime/health-spot.properties` ve `logs/spot-application.log` yollarındadır.
+Spot readiness raporu `--report=paper --paper-market=SPOT` ile alınır.
+
 Çalışma sağlığı `runtime/health.properties`, yapılandırılmış olaylar ise
 `logs/application.log` dosyasına yazılır. Bilgisayar uykuya girerse tarama
 boşluğu kaydedilir; açık işlemler için kaçırılan mumlar uyanışta muhafazakâr
