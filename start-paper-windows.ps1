@@ -20,7 +20,7 @@ try {
         throw 'Windows sleep prevention could not be enabled.'
     }
 
-    & .\gradlew.bat run '--args=--paper=true --paper-market=FUTURES --symbols=BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT --timeframe=15m --max-bars=96' '--console=plain' *>> 'logs\paper-console.log'
+    & .\gradlew.bat run '--args=--paper=true --paper-market=FUTURES --universe-size=15 --timeframe=15m --max-bars=96' '--console=plain' *>> 'logs\paper-console.log'
 }
 finally {
     [void][PaperExecutionState]::SetThreadExecutionState($executionStateContinuous)

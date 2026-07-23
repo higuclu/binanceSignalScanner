@@ -182,6 +182,10 @@ Tek çevrim futures paper doğrulaması (gerçek emir göndermez):
 ./gradlew run --args="--paper=true --paper-once=true --paper-market=FUTURES --symbols=BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT --timeframe=15m --max-bars=96"
 ```
 
+Futures sembolleri açıkça verilmezse hacim, spread ve en az 90 günlük geçmiş
+filtresiyle dinamik olarak 15 USDT perpetual parite seçilir. Evren büyüklüğü
+gerektiğinde `--universe-size=15` ile değiştirilebilir.
+
 Sürekli paper izleme için `--paper-once=true` kaldırılır. Paper işlemleri
 `paper-trades-state.bin` içinde atomik olarak saklanır; işlem başı varsayılan
 risk %0,5, toplam açık risk üst sınırı %2'dir. Paper modu gerçek Binance emri

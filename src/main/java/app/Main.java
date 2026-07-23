@@ -32,6 +32,7 @@ public class Main {
     String backtestMarket = argOrEnv(args, "--market", "BACKTEST_MARKET");
     String timeframeOverride = argOrEnv(args, "--timeframe", "BACKTEST_TIMEFRAME");
     Integer maxBarsInTrade = argIntOrEnv(args, "--max-bars", "BACKTEST_MAX_BARS");
+    Integer universeSizeArg = argIntOrEnv(args, "--universe-size", "UNIVERSE_SIZE");
 
     // Explicit CLI symbol selection overrides SYMBOL/SYMBOLS values from .env.
     if (argValue(args, "--symbol") != null && argValue(args, "--symbols") == null) {
@@ -80,7 +81,8 @@ public class Main {
       if (targets.isEmpty()) {
         targets = "SPOT".equals(paperMarket)
             ? new SpotUniverseSelector(spotApi).select(Config.TOP_N_BY_QUOTE_VOLUME)
-            : PaperTradingService.defaultSymbols();
+            : new FuturesUniverseSelector(futuresApi).select(
+                universeSizeArg != null ? universeSizeArg : 15);
       }
 
       boolean paperFutures = "FUTURES".equals(paperMarket);
@@ -222,8 +224,8 @@ public class Main {
         targets = List.of(singleSymbol.trim().toUpperCase(Locale.ROOT));
       }
       if (targets.isEmpty()) {
-        Set<String> symbols = futuresApi.fetchUsdtSymbols();
-        targets = futuresApi.fetchTopByQuoteVolume(symbols, Config.TOP_N_BY_QUOTE_VOLUME, Config.MIN_PRICE);
+        targets = new FuturesUniverseSelector(futuresApi).select(
+            universeSizeArg != null ? universeSizeArg : Config.TOP_N_BY_QUOTE_VOLUME);
       }
       int klineLimit = limitOverride != null ? limitOverride : Config.SCALP_BACKTEST_KLINE_LIMIT;
       Backtest.runScalp(futuresApi, targets, klineLimit);
@@ -277,8 +279,8 @@ public class Main {
         targets = List.of(singleSymbol.trim().toUpperCase(Locale.ROOT));
       }
       if (targets.isEmpty()) {
-        Set<String> symbols = futuresApi.fetchUsdtSymbols();
-        targets = futuresApi.fetchTopByQuoteVolume(symbols, Config.TOP_N_BY_QUOTE_VOLUME, Config.MIN_PRICE);
+        targets = new FuturesUniverseSelector(futuresApi).select(
+            universeSizeArg != null ? universeSizeArg : Config.TOP_N_BY_QUOTE_VOLUME);
       }
       Backtest.runAdvanced(futuresApi, targets, timeframe, klineLimit, "FUTURES", true, maxBars);
       return;
